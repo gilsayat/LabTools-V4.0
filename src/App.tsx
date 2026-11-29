@@ -1,0 +1,2632 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HelpCircle } from 'lucide-react';
+import {
+  AppConfig,
+  CabinOrderInfo,
+  FileItem,
+  HistoryRecord,
+  HubCanvasItem,
+  MachineName,
+  ModalPromptConfig,
+} from './types';
+import {
+  APP_TITLE,
+  CANVAS_SIZES,
+  DEFAULT_MEDIA_SIZES,
+  ORDER_TYPES,
+  getEffectiveRule,
+  getThemePalette,
+  loadConfig,
+  sanitizePathToken,
+  saveConfig,
+} from './lib/configEngine';
+import {
+  VirtualPhotoAsset,
+  generateBuiltInBorderPng,
+  getFileNameFromPath,
+  getSeededCabinOrders,
+  getSeededHistoryRecords,
+  getSeededHubCanvasOrders,
+  getSeededPhotoCatalog,
+  toFileItem,
+} from './lib/sampleData';
+import { buildPrintTicket, formatTimestamp } from './lib/ticketEngine';
+import { SplashOverlay } from './components/SplashOverlay';
+import { IdleLogoCanvas } from './components/IdleLogoCanvas';
+import { LabCard, ThemeToggleSwitch } from './components/LabCard';
+import { PromptDialog } from './components/PromptDialog';
+import { ImportListModal } from './components/ImportListModal';
+import { OrderHistoryModal } from './components/OrderHistoryModal';
+import { SettingsModal } from './components/SettingsModal';
+import { MediaSizeManagerModal } from './components/MediaSizeManagerModal';
+import { TemplateManagerModal } from './components/TemplateManagerModal';
+import { OrderPhotoViewerModal } from './components/OrderPhotoViewerModal';
+import { BorderAdjustModal } from './components/BorderAdjustModal';
+import { HelpModal } from './components/HelpModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { useOnlineStatus } from './hooks/usePWAInstall';
+
+const HISTORY_STORAGE_KEY = 'labtools_v392_history_by_voyage';
+const HUB_CANVAS_STORAGE_KEY = 'labtools_v392_hub_canvas';
+const NEXT_CANVAS_STORAGE_KEY = 'labtools_v392_next_canvas_num';
+
+const MACHINES: MachineName[] = ['Machine A', 'Machine B', 'Machine C', 'Machine D'];
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|bmp|gif|tiff?|webp)$/i;
+const ORDER_SEARCH_REGEX = /^\d{7,8}$/;
+const CABIN_SEARCH_REGEX = /^\d{4,5}$/;
+const EXACT_PHOTO_REGEX = /^[pP]\d{6,12}$/;
+
+interface BorderQueueState {
+  items: FileItem[];
+  index: number;
+  flattenedItems: FileItem[];
+  borderUrl: string;
+  isDual: boolean;
+  prefix: string;
+  printSize: string;
+  orderType: string;
+  cabinNum: string;
+  qty: number;
+  appendAuto4W: boolean;
+  selectedMachine: MachineName;
+  isCustomTemplate: boolean;
+}
+
+export default function App() {
+  const [showSplash, setShowSplash] = useState(true);
+  const [config, setConfig] = useState<AppConfig>(() => loadConfig());
+  const palette = useMemo(
+    () => getThemePalette(config.IsDarkModePreference),
+    [config.IsDarkModePreference]
+  );
+
+  // Virtual seeded photo catalog & processed orders
+  const [photoCatalog, setPhotoCatalog] = useState<VirtualPhotoAsset[]>(() =>
+    getSeededPhotoCatalog(config.PrintedFolder, config.DownloadsFolder)
+  );
+  const processedOrders = useMemo(
+    () => getSeededCabinOrders(config.PrintedFolder, config.OrdersFolder),
+    [config.PrintedFolder, config.OrdersFolder]
+  );
+
+  // Voyage History persisted by voyage code
+  const [historyByVoyage, setHistoryByVoyage] = useState<Record<string, HistoryRecord[]>>(() => {
+    try {
+      const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (raw) return JSON.parse(raw) as Record<string, HistoryRecord[]>;
+    } catch {
+      // ignore
+    }
+    return { [config.CurrentVoyage]: getSeededHistoryRecords() };
+  });
+
+  // HubApp Canvas Orders
+  const [hubCanvasOrders, setHubCanvasOrders] = useState<HubCanvasItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(HUB_CANVAS_STORAGE_KEY);
+      if (raw) return JSON.parse(raw) as HubCanvasItem[];
+    } catch {
+      // ignore
+    }
+    return getSeededHubCanvasOrders(config.HubAppCanvasFolder);
+  });
+
+  // Next Canvas Number
+  const [nextCanvasNumber, setNextCanvasNumber] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(NEXT_CANVAS_STORAGE_KEY);
+      const parsed = raw ? parseInt(raw, 10) : 1;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+    } catch {
+      return 1;
+    }
+  });
+
+  // Search & Photo Queue state
+  const [searchText, setSearchText] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
+  const [files, setFiles] = useState<FileItem[]>([]);
+  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLabel, setPreviewLabel] = useState<string>('');
+  const [progress, setProgress] = useState<{ visible: boolean; percent: number }>({
+    visible: false,
+    percent: 0,
+  });
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  // Print Dispatch state
+  const [machineStatus, setMachineStatus] = useState<'checking' | 'online' | 'offline'>('online');
+  const [cabinNumber, setCabinNumber] = useState('');
+  const [printQty, setPrintQty] = useState(1);
+  const [auto4W, setAuto4W] = useState(false);
+  const [printSize, setPrintSize] = useState(() =>
+    config.MediaSizes.includes('4-Wallets (vert)')
+      ? '4-Wallets (vert)'
+      : config.MediaSizes[0] || '4-Wallets (vert)'
+  );
+  const [orderType, setOrderType] = useState('Manual Order');
+
+  // USB & Canvas Studio state
+  const [usbDrive, setUsbDrive] = useState(config.UsbDrive || 'D');
+  const [canvasSizeOptions, setCanvasSizeOptions] = useState<string[]>(CANVAS_SIZES);
+  const [canvasSize, setCanvasSize] = useState('16x20');
+  const [seller, setSeller] = useState('');
+
+  // Right Column Cards state
+  const [lastOrderText, setLastOrderText] = useState('Latest Order: Cabin 7204');
+  const [isFlashingOrder, setIsFlashingOrder] = useState(false);
+  const [cabinOrders, setCabinOrders] = useState<CabinOrderInfo[]>([]);
+  const [cabinOrdersTitle, setCabinOrdersTitle] = useState('CABIN ORDERS (0)');
+  const [selectedCabinOrderId, setSelectedCabinOrderId] = useState<string | null>(null);
+  const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
+
+  // Status bar
+  const [statusMessage, setStatusMessage] = useState(
+    'Ready — Try searching Cabin 7204, 8112, 9045, Order 2206840, or drag & drop photos.'
+  );
+
+  // Modals
+  const [prompt, setPrompt] = useState<ModalPromptConfig | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [mediaSizesOpen, setMediaSizesOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [viewerOrder, setViewerOrder] = useState<CabinOrderInfo | null>(null);
+  const [borderQueue, setBorderQueue] = useState<BorderQueueState | null>(null);
+
+  const filePickerRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchTimerRef = useRef<number | null>(null);
+  const copyRafRef = useRef<number | null>(null);
+  const progressHideTimerRef = useRef<number | null>(null);
+  const isOnline = useOnlineStatus();
+
+  // Keep browser tab / standalone PWA window title synced with active voyage
+  useEffect(() => {
+    document.title = `${APP_TITLE} — ${config.CurrentVoyage}`;
+  }, [config.CurrentVoyage]);
+
+  // Clean up any active animation frames or timers on unmount
+  useEffect(() => {
+    return () => {
+      if (copyRafRef.current) window.cancelAnimationFrame(copyRafRef.current);
+      if (progressHideTimerRef.current) window.clearTimeout(progressHideTimerRef.current);
+      if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+    };
+  }, []);
+
+  // Persist config, history, hub canvas, next canvas number
+  useEffect(() => {
+    saveConfig(config);
+  }, [config]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historyByVoyage));
+    } catch {
+      // ignore
+    }
+  }, [historyByVoyage]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HUB_CANVAS_STORAGE_KEY, JSON.stringify(hubCanvasOrders));
+    } catch {
+      // ignore
+    }
+  }, [hubCanvasOrders]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(NEXT_CANVAS_STORAGE_KEY, String(nextCanvasNumber));
+    } catch {
+      // ignore
+    }
+  }, [nextCanvasNumber]);
+
+  // Machine health check animation when machine changes
+  useEffect(() => {
+    setMachineStatus('checking');
+    const machinePath =
+      config.SelectedMachine === 'Machine A'
+        ? config.MachineA
+        : config.SelectedMachine === 'Machine B'
+        ? config.MachineB
+        : config.SelectedMachine === 'Machine D'
+        ? config.MachineD
+        : config.MachineC;
+
+    const timer = window.setTimeout(() => {
+      setMachineStatus(machinePath.trim() ? 'online' : 'offline');
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [config.SelectedMachine, config.MachineA, config.MachineB, config.MachineC, config.MachineD]);
+
+  // Combined print size options (MediaSizes + CustomTemplates)
+  const allPrintSizeOptions = useMemo(() => {
+    const list: string[] = [];
+    const seen = new Set<string>();
+    const baseSizes =
+      config.MediaSizes.length > 0 ? config.MediaSizes : DEFAULT_MEDIA_SIZES;
+    for (const s of baseSizes) {
+      const lower = s.toLowerCase();
+      if (lower === '8x10 (canvas copy)') continue;
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        list.push(s);
+      }
+    }
+    for (const t of config.CustomTemplates) {
+      const lower = t.Name.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        list.push(t.Name);
+      }
+    }
+    return list;
+  }, [config.MediaSizes, config.CustomTemplates]);
+
+  const currentVoyageRecords = historyByVoyage[config.CurrentVoyage] ?? [];
+
+  const checkedFiles = useMemo(() => files.filter((f) => f.Checked), [files]);
+
+  const showAlert = useCallback(
+    (
+      title: string,
+      message: string,
+      variant: 'info' | 'warning' | 'error' = 'info',
+      extra?: { ticketPreview?: string; ticketFileName?: string }
+    ) => {
+      setPrompt({
+        title,
+        message,
+        variant,
+        ticketPreview: extra?.ticketPreview,
+        ticketFileName: extra?.ticketFileName,
+      });
+    },
+    []
+  );
+
+  const showConfirm = useCallback(
+    (title: string, message: string, onConfirm: () => void, onCancel?: () => void) => {
+      setPrompt({
+        title,
+        message,
+        variant: 'confirm',
+        onConfirm,
+        onCancel,
+      });
+    },
+    []
+  );
+
+  const resolvePreviewUrlForPath = useCallback(
+    (fullPath: string): string | undefined => {
+      const fileName = getFileNameFromPath(fullPath).toLowerCase();
+      const catalogMatch = photoCatalog.find(
+        (p) =>
+          p.fullPath.toLowerCase() === fullPath.toLowerCase() ||
+          p.fileName.toLowerCase() === fileName
+      );
+      if (catalogMatch) return catalogMatch.previewUrl;
+
+      const queueMatch = files.find(
+        (f) =>
+          f.FullPath.toLowerCase() === fullPath.toLowerCase() ||
+          f.FileName.toLowerCase() === fileName
+      );
+      if (queueMatch?.PreviewUrl) return queueMatch.PreviewUrl;
+
+      const hubMatch = hubCanvasOrders.find(
+        (h) =>
+          h.FullPath.toLowerCase() === fullPath.toLowerCase() ||
+          h.FileName.toLowerCase() === fileName
+      );
+      return hubMatch?.PreviewUrl;
+    },
+    [photoCatalog, files, hubCanvasOrders]
+  );
+
+  const allocateOrderId = useCallback((): string => {
+    let nextId = Math.max(6000000, config.LastOrderId) + 1;
+    if (nextId > 9999999) nextId = 6000001;
+    setConfig((prev) => ({ ...prev, LastOrderId: nextId }));
+    return String(nextId).padStart(7, '0');
+  }, [config.LastOrderId]);
+
+  const logHistoryRecord = useCallback(
+    (record: HistoryRecord) => {
+      setHistoryByVoyage((prev) => {
+        const list = prev[config.CurrentVoyage] ?? [];
+        return {
+          ...prev,
+          [config.CurrentVoyage]: [...list, record],
+        };
+      });
+    },
+    [config.CurrentVoyage]
+  );
+
+  const triggerOrderMonitorFlash = useCallback((folderName: string) => {
+    setLastOrderText(`Order Received: Cabin ${folderName}`);
+    setIsFlashingOrder(true);
+    window.setTimeout(() => setIsFlashingOrder(false), 6000);
+  }, []);
+
+  // Shared pre-task reset so prior search photos, cabin, seller, or cabin orders never bleed into a new task
+  const resetActiveTaskWorkspace = useCallback(() => {
+    setFiles([]);
+    setSelectedFileId(null);
+    setPreviewUrl(null);
+    setPreviewLabel('');
+    setCabinNumber('');
+    setSeller('');
+    setCabinOrders([]);
+    setCabinOrdersTitle('CABIN ORDERS (0)');
+    setSelectedCabinOrderId(null);
+    setPrintQty(1);
+  }, []);
+
+  // Pre-built O(1) lookup indexes keeping search rules 100% unchanged and instantaneous
+  const searchIndexes = useMemo(() => {
+    const byCabin = new Map<string, VirtualPhotoAsset[]>();
+    const byFileBase = new Map<string, VirtualPhotoAsset[]>();
+    const byFileName = new Map<string, VirtualPhotoAsset[]>();
+
+    for (const p of photoCatalog) {
+      const cabinKey = p.cabin.toLowerCase();
+      const cabinBucket = byCabin.get(cabinKey);
+      if (cabinBucket) cabinBucket.push(p);
+      else byCabin.set(cabinKey, [p]);
+
+      const fullKey = p.fileName.toLowerCase();
+      const fullBucket = byFileName.get(fullKey);
+      if (fullBucket) fullBucket.push(p);
+      else byFileName.set(fullKey, [p]);
+
+      const baseKey = p.fileName.replace(/\.[^.]+$/, '').toLowerCase();
+      const baseBucket = byFileBase.get(baseKey);
+      if (baseBucket) baseBucket.push(p);
+      else byFileBase.set(baseKey, [p]);
+    }
+
+    const processedOrderById = new Map<string, CabinOrderInfo>();
+    for (const o of processedOrders) {
+      processedOrderById.set(o.OrderId.toLowerCase(), o);
+    }
+
+    const historyOrderById = new Map<string, HistoryRecord>();
+    for (const r of currentVoyageRecords) {
+      historyOrderById.set(r.OrderId.toLowerCase(), r);
+    }
+
+    return {
+      byCabin,
+      byFileBase,
+      byFileName,
+      processedOrderById,
+      historyOrderById,
+    };
+  }, [photoCatalog, processedOrders, currentVoyageRecords]);
+
+  // ========================================================================
+  // SEARCH ENGINE (Cabin, Order ID, or Photo Filename — Instant Indexed)
+  // ========================================================================
+  const runSearch = useCallback(
+    (rawQuery: string, options?: { preserveCabin?: string }) => {
+      if (searchTimerRef.current) {
+        window.clearTimeout(searchTimerRef.current);
+      }
+      if (progressHideTimerRef.current) {
+        window.clearTimeout(progressHideTimerRef.current);
+      }
+
+      const query = rawQuery.trim();
+      resetActiveTaskWorkspace();
+      if (options?.preserveCabin) {
+        setCabinNumber(options.preserveCabin);
+      }
+
+      if (!query) {
+        setIsSearching(false);
+        setProgress({ visible: false, percent: 0 });
+        setStatusMessage('Ready');
+        return;
+      }
+
+      if (query.length <= 3) {
+        setIsSearching(false);
+        setProgress({ visible: false, percent: 0 });
+        setStatusMessage('Ready - Found 0 matching files.');
+        return;
+      }
+
+      const queryWithoutExt = query.replace(/\.(txt|jpe?g)$/i, '').trim();
+      let matchedItems: FileItem[] = [];
+      let foundCabin = '';
+      let isOrderSearch = false;
+      let matchedOrderId = queryWithoutExt;
+
+      // 1. Cabin Search (4-5 chars) — unchanged logic, O(1) indexed
+      if (
+        CABIN_SEARCH_REGEX.test(query) ||
+        (query.length >= 4 && query.length <= 5 && !query.includes(' ') && !query.includes(','))
+      ) {
+        foundCabin = query;
+        const hits = searchIndexes.byCabin.get(query.toLowerCase()) ?? [];
+        matchedItems = hits.map(toFileItem);
+      }
+      // 2. Order ID Search (7-8 digits) — unchanged logic, O(1) indexed
+      else if (ORDER_SEARCH_REGEX.test(queryWithoutExt)) {
+        isOrderSearch = true;
+        const orderKey = queryWithoutExt.toLowerCase();
+        const procOrder = searchIndexes.processedOrderById.get(orderKey);
+        const histRec = searchIndexes.historyOrderById.get(orderKey);
+
+        if (procOrder) {
+          matchedOrderId = procOrder.OrderId;
+          foundCabin = procOrder.Cabin;
+          matchedItems = procOrder.FilePaths.map((fp) => {
+            const name = getFileNameFromPath(fp);
+            return {
+              id: `${fp}_${Math.random().toString(36).slice(2, 7)}`,
+              FileName: name,
+              FullPath: fp,
+              Checked: true,
+              Cabin: procOrder.Cabin,
+              PreviewUrl: resolvePreviewUrlForPath(fp),
+            };
+          });
+        } else if (histRec) {
+          matchedOrderId = histRec.OrderId;
+          foundCabin = histRec.Cabin;
+          const fileNames = histRec.FilesRaw.split(' | ')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          matchedItems = fileNames.map((fn) => {
+            const fullPath = `${config.PrintedFolder}\\${fn}`;
+            return {
+              id: `${fullPath}_${Math.random().toString(36).slice(2, 7)}`,
+              FileName: fn,
+              FullPath: fullPath,
+              Checked: true,
+              Cabin: histRec.Cabin,
+              PreviewUrl: resolvePreviewUrlForPath(fullPath),
+            };
+          });
+        }
+      }
+      // 3. Exact Photo Tokens or Filename Substring Search — unchanged logic, indexed fast path
+      else {
+        const tokens = query
+          .split(/[,\s\t\r\n]+/)
+          .map((t) => t.replace(/\.[^.]+$/, '').trim())
+          .filter(Boolean);
+
+        const seenPaths = new Set<string>();
+        const collected: VirtualPhotoAsset[] = [];
+
+        for (const tok of tokens) {
+          const lower = tok.toLowerCase();
+          const byBase = searchIndexes.byFileBase.get(lower);
+          if (byBase) {
+            for (const p of byBase) {
+              if (!seenPaths.has(p.fullPath)) {
+                seenPaths.add(p.fullPath);
+                collected.push(p);
+              }
+            }
+          }
+          const byName = searchIndexes.byFileName.get(lower);
+          if (byName) {
+            for (const p of byName) {
+              if (!seenPaths.has(p.fullPath)) {
+                seenPaths.add(p.fullPath);
+                collected.push(p);
+              }
+            }
+          }
+        }
+
+        if (!EXACT_PHOTO_REGEX.test(tokens[0] || '')) {
+          const qLower = query.toLowerCase();
+          for (const p of photoCatalog) {
+            if (!seenPaths.has(p.fullPath) && p.fileName.toLowerCase().includes(qLower)) {
+              seenPaths.add(p.fullPath);
+              collected.push(p);
+            }
+          }
+        }
+
+        matchedItems = collected.map(toFileItem);
+      }
+
+      matchedItems.sort((a, b) => a.FileName.localeCompare(b.FileName));
+      setFiles(matchedItems);
+      if (foundCabin) {
+        setCabinNumber(foundCabin);
+      } else if (options?.preserveCabin) {
+        setCabinNumber(options.preserveCabin);
+      }
+
+      if (matchedItems.length > 0) {
+        setSelectedFileId(matchedItems[0].id);
+        setPreviewUrl(matchedItems[0].PreviewUrl || null);
+        setPreviewLabel(matchedItems[0].FileName);
+      }
+
+      if (isOrderSearch) {
+        setPrintQty(1);
+        if (matchedItems.length > 0) {
+          setStatusMessage(
+            `Found Order ${matchedOrderId} with ${matchedItems.length} photo(s) (ready to print).`
+          );
+        } else {
+          setStatusMessage(
+            `Order ${matchedOrderId} not found in current cruise (${config.CurrentVoyage}) or photos not in ${config.PrintedFolder}.`
+          );
+        }
+      } else {
+        setStatusMessage(`Ready - Found ${matchedItems.length} matching files.`);
+      }
+
+      setIsSearching(false);
+      setProgress({ visible: true, percent: 100 });
+      progressHideTimerRef.current = window.setTimeout(() => {
+        setProgress({ visible: false, percent: 0 });
+      }, 180);
+    },
+    [
+      resetActiveTaskWorkspace,
+      searchIndexes,
+      photoCatalog,
+      config.PrintedFolder,
+      config.CurrentVoyage,
+      resolvePreviewUrlForPath,
+    ]
+  );
+
+  const handleClearAll = () => {
+    if (searchTimerRef.current) {
+      window.clearTimeout(searchTimerRef.current);
+    }
+    if (copyRafRef.current) {
+      window.cancelAnimationFrame(copyRafRef.current);
+      copyRafRef.current = null;
+    }
+    if (progressHideTimerRef.current) {
+      window.clearTimeout(progressHideTimerRef.current);
+    }
+    setIsSearching(false);
+    setProgress({ visible: false, percent: 0 });
+    setSearchText('');
+    resetActiveTaskWorkspace();
+    setStatusMessage('Cleared all search results, cabin numbers, seller, and order IDs.');
+  };
+
+  // ========================================================================
+  // ADD REAL USER IMAGES (File Picker & Drag-and-Drop with Real-Time %)
+  // ========================================================================
+  const addUploadedFiles = useCallback(
+    (fileList: FileList | File[]) => {
+      const arr = Array.from(fileList).filter((f) => {
+        if (f.name.toLowerCase().includes('copyright release')) return false;
+        return IMAGE_EXT_REGEX.test(f.name) || f.type.startsWith('image/');
+      });
+      if (arr.length === 0) return;
+
+      let loadedCount = 0;
+      setProgress({ visible: true, percent: 1 });
+      setStatusMessage(`Loading local photos... 1% (0/${arr.length})`);
+
+      Promise.all(
+        arr.map(
+          (file) =>
+            new Promise<FileItem>((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => {
+                loadedCount += 1;
+                const pct = Math.max(1, Math.min(100, Math.round((loadedCount / arr.length) * 100)));
+                setProgress({ visible: true, percent: pct });
+                setStatusMessage(
+                  `Loading local photos... ${pct}% (${loadedCount}/${arr.length} — ${file.name})`
+                );
+                resolve({
+                  id: `${file.name}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  FileName: file.name,
+                  FullPath: `${config.PrintedFolder}\\${file.name}`,
+                  Checked: true,
+                  PreviewUrl: typeof reader.result === 'string' ? reader.result : undefined,
+                });
+              };
+              reader.readAsDataURL(file);
+            })
+        )
+      ).then((newItems) => {
+        progressHideTimerRef.current = window.setTimeout(() => {
+          setProgress({ visible: false, percent: 0 });
+        }, 240);
+        setFiles((prev) => {
+          const existingNames = new Set(prev.map((x) => x.FileName.toLowerCase()));
+          const filtered = newItems.filter(
+            (n) => !existingNames.has(n.FileName.toLowerCase())
+          );
+          const merged = [...prev, ...filtered];
+          if (merged.length > 0) {
+            const last = merged[merged.length - 1];
+            setSelectedFileId(last.id);
+            setPreviewUrl(last.PreviewUrl || null);
+            setPreviewLabel(last.FileName);
+          }
+          setStatusMessage(
+            `Added ${filtered.length} image(s) from local source. Selected for print.`
+          );
+          return merged;
+        });
+
+        // Also register in photoCatalog so future searches/reprints can preview them
+        setPhotoCatalog((prev) => {
+          const existing = new Set(prev.map((p) => p.fileName.toLowerCase()));
+          const additions: VirtualPhotoAsset[] = newItems
+            .filter((n) => !existing.has(n.FileName.toLowerCase()) && n.PreviewUrl)
+            .map((n) => ({
+              fileName: n.FileName,
+              fullPath: n.FullPath,
+              cabin: cabinNumber || 'LOCAL',
+              title: 'Imported Photo',
+              scene: 'sunset',
+              previewUrl: n.PreviewUrl!,
+            }));
+          return [...prev, ...additions];
+        });
+      });
+    },
+    [config.PrintedFolder, cabinNumber]
+  );
+
+  // ========================================================================
+  // IMPORT CSV / CLIPBOARD LIST
+  // ========================================================================
+  const handleImportRawList = (rawText: string) => {
+    const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    const targetNames = new Set<string>();
+    for (const line of lines) {
+      const parts = line.split(/[\t,]+/);
+      for (const part of parts) {
+        const clean = part.replace(/^["'\s]+|["'\s]+$/g, '');
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (lower === 'file name' || lower === 'filename' || lower === 'filepath') continue;
+        if (lower.includes('copyright release')) continue;
+        targetNames.add(getFileNameFromPath(clean));
+      }
+    }
+
+    const resolved: FileItem[] = [];
+    for (const target of targetNames) {
+      const catalogHit = photoCatalog.find(
+        (p) =>
+          p.fileName.toLowerCase() === target.toLowerCase() ||
+          p.fileName.replace(/\.[^.]+$/, '').toLowerCase() ===
+            target.replace(/\.[^.]+$/, '').toLowerCase()
+      );
+      if (catalogHit) {
+        resolved.push(toFileItem(catalogHit));
+      } else {
+        resolved.push({
+          id: `imp_${target}_${Math.random().toString(36).slice(2, 6)}`,
+          FileName: target,
+          FullPath: `${config.PrintedFolder}\\${target}`,
+          Checked: true,
+        });
+      }
+    }
+
+    resolved.sort((a, b) => a.FileName.localeCompare(b.FileName));
+    setFiles(resolved);
+    if (resolved.length > 0) {
+      setSelectedFileId(resolved[0].id);
+      setPreviewUrl(resolved[0].PreviewUrl || null);
+      setPreviewLabel(resolved[0].FileName);
+    } else {
+      setPreviewUrl(null);
+    }
+    setStatusMessage(`Imported ${resolved.length} file(s) successfully.`);
+    showAlert(
+      'Import Complete',
+      `Successfully resolved and imported ${resolved.length} file reference(s).`,
+      'info'
+    );
+  };
+
+  // ========================================================================
+  // CHECK ORDER IDS FOR CABIN
+  // ========================================================================
+  const handleCheckOrderIds = () => {
+    const targetCabin = searchText.trim() || cabinNumber.trim();
+    if (!targetCabin) {
+      showAlert(
+        'Missing Cabin Number',
+        'Please enter a cabin number in the search bar or cabin field to look up orders.',
+        'info'
+      );
+      return;
+    }
+
+    if (searchTimerRef.current) {
+      window.clearTimeout(searchTimerRef.current);
+    }
+    setIsSearching(false);
+    setProgress({ visible: false, percent: 0 });
+    resetActiveTaskWorkspace();
+
+    const matched: CabinOrderInfo[] = [];
+    const seenIds = new Set<string>();
+
+    for (const order of processedOrders) {
+      if (
+        order.Cabin.toLowerCase() === targetCabin.toLowerCase() &&
+        !seenIds.has(order.OrderId)
+      ) {
+        seenIds.add(order.OrderId);
+        matched.push(order);
+      }
+    }
+
+    for (const rec of currentVoyageRecords) {
+      if (
+        rec.Cabin.toLowerCase() === targetCabin.toLowerCase() &&
+        !seenIds.has(rec.OrderId)
+      ) {
+        seenIds.add(rec.OrderId);
+        const filePaths = rec.FilesRaw.split(' | ')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((fn) => `${config.PrintedFolder}\\${getFileNameFromPath(fn)}`);
+        matched.push({
+          OrderId: rec.OrderId,
+          Cabin: rec.Cabin,
+          PrintSize: rec.PrintSize,
+          OrderType: rec.Category || 'Package',
+          Qty: parseInt(rec.Quantity, 10) || 1,
+          SourcePath: `${config.OrdersFolder}\\${config.CurrentVoyage} Print History.xls`,
+          FilePaths: filePaths,
+        });
+      }
+    }
+
+    matched.sort((a, b) => b.OrderId.localeCompare(a.OrderId));
+    setCabinOrders(matched);
+    setCabinOrdersTitle(`CABIN ${targetCabin} ORDERS (${matched.length})`);
+    setSelectedCabinOrderId(matched[0]?.OrderId ?? null);
+
+    if (matched.length > 0) {
+      setCabinNumber(targetCabin);
+      setStatusMessage(
+        `Found ${matched.length} order(s) for Cabin ${targetCabin}. Double-click an order to view photos.`
+      );
+    } else {
+      setStatusMessage(
+        `No order tickets found for Cabin ${targetCabin} in current cruise (${config.CurrentVoyage}).`
+      );
+      showAlert(
+        'No Orders Found',
+        `No orders matching Cabin '${targetCabin}' (current cruise ${config.CurrentVoyage}) were found in:\n${config.OrdersFolder}`,
+        'info'
+      );
+    }
+  };
+
+  const handleImportPhotosFromOrder = (
+    order: CabinOrderInfo,
+    selectedPaths: string[]
+  ) => {
+    let addedCount = 0;
+    setFiles((prev) => {
+      const existing = new Set(prev.map((i) => i.FileName.toLowerCase()));
+      const additions: FileItem[] = [];
+      for (const path of selectedPaths) {
+        const fName = getFileNameFromPath(path);
+        if (!existing.has(fName.toLowerCase())) {
+          existing.add(fName.toLowerCase());
+          additions.push({
+            id: `${path}_${Math.random().toString(36).slice(2, 7)}`,
+            FileName: fName,
+            FullPath: path,
+            Checked: true,
+            Cabin: order.Cabin,
+            PreviewUrl: resolvePreviewUrlForPath(path),
+          });
+          addedCount++;
+        }
+      }
+      const next = [...prev, ...additions];
+      if (next.length > 0) {
+        const last = next[next.length - 1];
+        setSelectedFileId(last.id);
+        setPreviewUrl(last.PreviewUrl || null);
+        setPreviewLabel(last.FileName);
+      }
+      return next;
+    });
+
+    if (order.Cabin) setCabinNumber(order.Cabin);
+    setPrintQty(1);
+    if (historyOpen) setHistoryOpen(false);
+    setStatusMessage(
+      `Imported ${addedCount} photo(s) from Order ${order.OrderId} for Cabin ${order.Cabin}.`
+    );
+  };
+
+  // ========================================================================
+  // PRINT DISPATCH ENGINE (Standard + Border Adjustment Pipeline)
+  // ========================================================================
+  const finalizePrintDispatch = useCallback(
+    (params: {
+      itemsToPrint: FileItem[];
+      printSize: string;
+      ticketPrintSize: string;
+      orderType: string;
+      cabinNum: string;
+      qty: number;
+      appendAuto4W: boolean;
+      isFlattenedBorder: boolean;
+      isCustomTemplate: boolean;
+      selectedMachine: MachineName;
+    }) => {
+      const {
+        itemsToPrint,
+        printSize: activePrintSize,
+        ticketPrintSize,
+        orderType: activeOrderType,
+        cabinNum,
+        qty,
+        appendAuto4W,
+        isFlattenedBorder,
+        isCustomTemplate,
+        selectedMachine,
+      } = params;
+
+      const orderId = allocateOrderId();
+      const ticketPayload = buildPrintTicket({
+        config,
+        orderFirstName: activeOrderType,
+        cabinNum,
+        printSize: activePrintSize,
+        qty,
+        items: itemsToPrint,
+        appendAuto4W,
+        isFlattenedBorder,
+      });
+
+      let auditSize = isCustomTemplate
+        ? activePrintSize
+        : isFlattenedBorder
+        ? ticketPrintSize
+        : activePrintSize;
+      if (appendAuto4W) auditSize += ' + Auto 4W';
+
+      logHistoryRecord({
+        Timestamp: formatTimestamp(),
+        OrderId: orderId,
+        Cabin: cabinNum,
+        Machine: selectedMachine,
+        PrintSize: auditSize,
+        Quantity: String(itemsToPrint.length * qty),
+        Category: activeOrderType,
+        FilesRaw: itemsToPrint.map((x) => x.FileName).join(' | '),
+        TicketPayload: ticketPayload,
+      });
+
+      const hybridNote = config.HybridShip
+        ? `\nHybridShip: Auto-copied ${itemsToPrint.length} photo(s) to ${config.ToPrintFolder}\\${cabinNum}`
+        : '';
+
+      setStatusMessage(
+        `Printed ${itemsToPrint.length} file(s) as Order #${orderId} on ${selectedMachine}.`
+      );
+      showAlert(
+        'Print Job Created',
+        `${itemsToPrint.length} file(s) successfully dispatched to ${selectedMachine} (Order #${orderId}).${hybridNote}`,
+        'info',
+        {
+          ticketPreview: ticketPayload,
+          ticketFileName: `${orderId}.txt`,
+        }
+      );
+    },
+    [allocateOrderId, config, logHistoryRecord, showAlert]
+  );
+
+  const handleExecutePrint = () => {
+    if (checkedFiles.length === 0) {
+      showAlert(
+        'No Files Selected',
+        'Please check at least one file in the list to print.',
+        'warning'
+      );
+      return;
+    }
+
+    const cleanCabin = sanitizePathToken(cabinNumber);
+    if (!cleanCabin) {
+      showAlert(
+        'Missing Cabin Number',
+        'Enter a cabin number before printing.',
+        'warning'
+      );
+      return;
+    }
+
+    const activeSize = printSize.trim() || '4-Wallets (vert)';
+    const activeRule = getEffectiveRule(config, activeSize);
+    const isWalletSize =
+      activeSize.toLowerCase().includes('wallet') ||
+      activeSize.toLowerCase().includes('4w') ||
+      activeRule.IsMultiBlock;
+    const appendAuto4W = auto4W && !isWalletSize;
+
+    const customTpl = config.CustomTemplates.find(
+      (t) => t.Name.toLowerCase() === activeSize.toLowerCase()
+    );
+    const isCustomTemplate = !!customTpl;
+    const isMiniPortHole = activeSize.toLowerCase().includes('mini porthole');
+    const isPortHole =
+      activeSize.toLowerCase().includes('porthole') && !isMiniPortHole;
+
+    const activeOrderType = orderType.trim() || 'Manual Order';
+    const safeQty = Math.max(1, printQty);
+
+    const proceedPrintDispatch = () => {
+      if (isCustomTemplate || isPortHole || isMiniPortHole) {
+        const isDual = isCustomTemplate ? !!customTpl?.IsDual : isMiniPortHole;
+        const borderUrl =
+          (isCustomTemplate && customTpl?.ImageDataUrl) ||
+          generateBuiltInBorderPng(isDual);
+        const prefix = isCustomTemplate
+          ? 'CUSTOM_'
+          : isMiniPortHole
+          ? 'MINIPORTHOLE_'
+          : 'PORTHOLE_';
+
+        setBorderQueue({
+          items: checkedFiles,
+          index: 0,
+          flattenedItems: [],
+          borderUrl,
+          isDual,
+          prefix,
+          printSize: activeSize,
+          orderType: activeOrderType,
+          cabinNum: cleanCabin,
+          qty: safeQty,
+          appendAuto4W,
+          selectedMachine: config.SelectedMachine,
+          isCustomTemplate,
+        });
+        return;
+      }
+
+      finalizePrintDispatch({
+        itemsToPrint: checkedFiles,
+        printSize: activeSize,
+        ticketPrintSize: activeSize,
+        orderType: activeOrderType,
+        cabinNum: cleanCabin,
+        qty: safeQty,
+        appendAuto4W,
+        isFlattenedBorder: false,
+        isCustomTemplate: false,
+        selectedMachine: config.SelectedMachine,
+      });
+    };
+
+    // Duplicate Print Guard: warn operator if same Cabin + Print Size + Photo(s) already printed this voyage
+    const selectedFileNames = new Set(
+      checkedFiles.map((f) => f.FileName.toLowerCase())
+    );
+    const duplicateMatch = [...currentVoyageRecords]
+      .reverse()
+      .find((rec) => {
+        if (rec.Cabin.toLowerCase() !== cleanCabin.toLowerCase()) return false;
+        const recBaseSize = rec.PrintSize.replace(' + Auto 4W', '').trim().toLowerCase();
+        if (recBaseSize !== activeSize.toLowerCase()) return false;
+        const recFiles = rec.FilesRaw.split(' | ')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        return recFiles.some((fn) => selectedFileNames.has(fn));
+      });
+
+    if (duplicateMatch) {
+      const overlappingNames = duplicateMatch.FilesRaw.split(' | ')
+        .map((s) => s.trim())
+        .filter((fn) => selectedFileNames.has(fn.toLowerCase()));
+      showConfirm(
+        'Duplicate Print Warning',
+        `A matching order was already printed in voyage ${config.CurrentVoyage}:\n\n` +
+          `Prior Order: #${duplicateMatch.OrderId} (${duplicateMatch.Timestamp})\n` +
+          `Cabin: ${duplicateMatch.Cabin} • Size: ${duplicateMatch.PrintSize} • ${duplicateMatch.Machine}\n` +
+          `Photo(s): ${overlappingNames.join(', ')}\n\n` +
+          `Do you still want to send this print job?`,
+        () => {
+          proceedPrintDispatch();
+        }
+      );
+      return;
+    }
+
+    proceedPrintDispatch();
+  };
+
+  const handleBorderApply = (flattenedDataUrl: string) => {
+    if (!borderQueue) return;
+    const currentItem = borderQueue.items[borderQueue.index];
+    const baseName = currentItem.FileName.replace(/\.[^.]+$/, '');
+    const candidateName = `${borderQueue.prefix}${baseName}.jpg`;
+    const destDir = config.BorderedPrintsFolder || 'Z:\\PixelsOrder\\Prints';
+
+    const flattenedFile: FileItem = {
+      id: `flat_${Date.now()}_${borderQueue.index}`,
+      FileName: candidateName,
+      FullPath: `${destDir}\\${candidateName}`,
+      Checked: true,
+      Cabin: borderQueue.cabinNum,
+      PreviewUrl: flattenedDataUrl,
+    };
+
+    const nextFlattened = [...borderQueue.flattenedItems, flattenedFile];
+    const nextIdx = borderQueue.index + 1;
+
+    if (nextIdx < borderQueue.items.length) {
+      setBorderQueue({
+        ...borderQueue,
+        index: nextIdx,
+        flattenedItems: nextFlattened,
+      });
+    } else {
+      setPreviewUrl(flattenedDataUrl);
+      setPreviewLabel(candidateName);
+      setBorderQueue(null);
+      finalizePrintDispatch({
+        itemsToPrint: nextFlattened,
+        printSize: borderQueue.printSize,
+        ticketPrintSize: '8x10',
+        orderType: borderQueue.orderType,
+        cabinNum: borderQueue.cabinNum,
+        qty: borderQueue.qty,
+        appendAuto4W: borderQueue.appendAuto4W,
+        isFlattenedBorder: true,
+        isCustomTemplate: borderQueue.isCustomTemplate,
+        selectedMachine: borderQueue.selectedMachine,
+      });
+    }
+  };
+
+  // ========================================================================
+  // USB & DOWNLOADS TRANSFER (REAL-TIME 1–100% LOADING BAR + STATUS COUNT)
+  // ========================================================================
+  const runCopyTransfer = (destinationDir: string, description: string, isDownload: boolean) => {
+    if (checkedFiles.length === 0) {
+      showAlert(
+        'No Files Selected',
+        'Please check at least one file to copy.',
+        'warning'
+      );
+      return;
+    }
+
+    if (copyRafRef.current) {
+      window.cancelAnimationFrame(copyRafRef.current);
+      copyRafRef.current = null;
+    }
+    if (progressHideTimerRef.current) {
+      window.clearTimeout(progressHideTimerRef.current);
+    }
+
+    const itemsSnapshot = [...checkedFiles];
+    const totalFiles = itemsSnapshot.length;
+    const targetCabinToken = cabinNumber.trim() ? sanitizePathToken(cabinNumber) : '';
+    const durationMs = Math.min(1800, Math.max(680, totalFiles * 190));
+    const startTime = performance.now();
+    let lastPct = 0;
+
+    setProgress({ visible: true, percent: 1 });
+    setStatusMessage(
+      `Copying to ${description}... 1% (1/${totalFiles} — ${itemsSnapshot[0].FileName})`
+    );
+
+    const stepFrame = (now: number) => {
+      const elapsed = now - startTime;
+      const ratio = Math.min(1, elapsed / durationMs);
+      const pct = Math.max(1, Math.min(100, Math.round(ratio * 100)));
+
+      if (pct !== lastPct) {
+        lastPct = pct;
+        const fileIndex = Math.min(
+          totalFiles - 1,
+          Math.floor((pct / 100) * totalFiles)
+        );
+        const currentFile = itemsSnapshot[fileIndex];
+        setProgress({ visible: true, percent: pct });
+        setStatusMessage(
+          `Copying to ${description}... ${pct}% (${fileIndex + 1}/${totalFiles} — ${currentFile.FileName})`
+        );
+      }
+
+      if (ratio < 1) {
+        copyRafRef.current = window.requestAnimationFrame(stepFrame);
+      } else {
+        copyRafRef.current = null;
+        setProgress({ visible: true, percent: 100 });
+        const copyrightNote =
+          description === 'USB Drive'
+            ? ' (including Copyright Release.jpg)'
+            : '';
+        setStatusMessage(
+          `Copied ${totalFiles}/${totalFiles} files (100%) to ${destinationDir}${copyrightNote}.`
+        );
+        if (isDownload && targetCabinToken) {
+          triggerOrderMonitorFlash(targetCabinToken);
+        }
+        progressHideTimerRef.current = window.setTimeout(() => {
+          setProgress({ visible: false, percent: 0 });
+        }, 320);
+      }
+    };
+
+    copyRafRef.current = window.requestAnimationFrame(stepFrame);
+  };
+
+  const handleCopyToUsb = () => {
+    const drive = usbDrive.trim().replace(/[:\\]+$/, '');
+    if (!drive) {
+      showAlert(
+        'Missing USB Drive',
+        'Please enter a target USB drive letter.',
+        'warning'
+      );
+      return;
+    }
+    const cleanCabin = sanitizePathToken(cabinNumber);
+    const dest = cleanCabin ? `${drive}:\\${cleanCabin}` : `${drive}:\\`;
+    runCopyTransfer(dest, 'USB Drive', false);
+  };
+
+  const handleCopyToDownloads = () => {
+    const cleanCabin = sanitizePathToken(cabinNumber);
+    const dest = cleanCabin
+      ? `${config.DownloadsFolder}\\${cleanCabin}`
+      : config.DownloadsFolder;
+    runCopyTransfer(dest, 'Downloads Folder', true);
+  };
+
+  // ========================================================================
+  // CANVAS ORDER STUDIO & HUBAPP CANVAS POSTING
+  // ========================================================================
+  const dispatchCanvas8x10Copies = (
+    items: Pick<FileItem, 'FileName' | 'FullPath'>[],
+    cabin: string,
+    sellerCode: string,
+    canvasNumbers: string[]
+  ) => {
+    const orderId = allocateOrderId();
+    const canvasHeader = `Canvas NO ${canvasNumbers.join(', ')}`;
+    const ticketPayload = buildPrintTicket({
+      config,
+      orderFirstName: canvasHeader,
+      orderLastName: sellerCode,
+      cabinNum: cabin,
+      printSize: '8x10',
+      qty: 1,
+      items,
+      appendAuto4W: false,
+      isFlattenedBorder: true,
+    });
+
+    logHistoryRecord({
+      Timestamp: formatTimestamp(),
+      OrderId: orderId,
+      Cabin: cabin,
+      Machine: config.SelectedMachine,
+      PrintSize: '8x10',
+      Quantity: String(items.length),
+      Category: sellerCode,
+      FilesRaw: items.map((x) => x.FileName).join(' | '),
+      TicketPayload: ticketPayload,
+    });
+
+    setStatusMessage(
+      `Dispatched 8x10 canvas copies (Order #${orderId}) to ${config.SelectedMachine}.`
+    );
+    showAlert(
+      '8x10 Canvas Copy Dispatched',
+      `Dispatched ${items.length} 8x10 canvas copy print(s) as Order #${orderId} to ${config.SelectedMachine}.`,
+      'info',
+      {
+        ticketPreview: ticketPayload,
+        ticketFileName: `${orderId}.txt`,
+      }
+    );
+  };
+
+  const handlePostCanvasOrder = () => {
+    if (checkedFiles.length === 0) {
+      showAlert(
+        'No Selection',
+        'Please check at least one file for canvas printing.',
+        'warning'
+      );
+      return;
+    }
+
+    const cleanCabin = sanitizePathToken(cabinNumber);
+    if (!cleanCabin) {
+      showAlert(
+        'Missing Cabin',
+        'Please enter a cabin number for canvas order.',
+        'warning'
+      );
+      return;
+    }
+
+    const cleanSize = sanitizePathToken(canvasSize, '16x20');
+    const cleanSeller = sanitizePathToken(seller, 'FREE');
+
+    const generatedNumbers: string[] = [];
+    let currentNum = nextCanvasNumber;
+    for (const _item of checkedFiles) {
+      generatedNumbers.push(String(currentNum).padStart(3, '0'));
+      currentNum++;
+    }
+    setNextCanvasNumber(currentNum);
+
+    const postedCount = checkedFiles.length;
+    setStatusMessage(
+      `Posted ${postedCount} canvas order(s) (${generatedNumbers.join(', ')}) to Printshop (${config.PrintshopFolder}).`
+    );
+
+    const itemsSnapshot = [...checkedFiles];
+    showConfirm(
+      'Canvas Order Created',
+      `Successfully generated ${postedCount} Canvas Order(s) (#${generatedNumbers.join(
+        ', #'
+      )} • Cabin ${cleanCabin} • ${cleanSize} • ${cleanSeller}) in Printshop Folder.\n\nDo you want to print the picture(s) posted as an 8x10 print as well?`,
+      () => {
+        dispatchCanvas8x10Copies(itemsSnapshot, cleanCabin, cleanSeller, generatedNumbers);
+      }
+    );
+  };
+
+  const handlePostHubCanvasItem = (item: HubCanvasItem) => {
+    const numPrefix = String(nextCanvasNumber).padStart(3, '0');
+    const cleanCabin = sanitizePathToken(item.Cabin || cabinNumber);
+    const cleanSize = sanitizePathToken(item.CanvasSize, '16x20');
+    const cleanSeller = sanitizePathToken(item.Seller, 'APP');
+    const cleanPhoto = sanitizePathToken(
+      item.PhotoName,
+      item.FileName.replace(/\.[^.]+$/, '')
+    );
+
+    if (cleanCabin) setCabinNumber(cleanCabin);
+    if (!canvasSizeOptions.includes(cleanSize)) {
+      setCanvasSizeOptions((prev) => [...prev, cleanSize]);
+    }
+    setCanvasSize(cleanSize);
+    setSeller(cleanSeller);
+
+    showConfirm(
+      'Post HubApp Canvas Order',
+      `Do you want to post this HubApp Canvas Order?\n\nCanvas No.: ${numPrefix}\nCabin: ${cleanCabin}\nCanvas Size: ${cleanSize}\nPhoto File: ${cleanPhoto}\nSeller: ${cleanSeller}`,
+      () => {
+        if (!cleanCabin) {
+          showAlert(
+            'Missing Cabin',
+            'Could not detect a Cabin number from the file name. Please enter a Cabin number first.',
+            'warning'
+          );
+          return;
+        }
+
+        const newFileName = `${numPrefix}_${cleanCabin}_${cleanSize}_${cleanPhoto}_${cleanSeller}.jpg`;
+        const doneFilePath = `${config.HubAppCanvasFolder}\\Done\\${item.FileName}`;
+
+        setHubCanvasOrders((prev) => prev.filter((x) => x.id !== item.id));
+        setNextCanvasNumber((prev) => prev + 1);
+        setStatusMessage(
+          `Posted Canvas No. ${numPrefix} (${newFileName}) and moved original to Done.`
+        );
+
+        showConfirm(
+          'Canvas Order Created',
+          `Successfully posted Canvas No. ${numPrefix} to Printshop and moved original to Done.\n\nDo you want to print the picture posted as an 8x10 print as well?`,
+          () => {
+            dispatchCanvas8x10Copies(
+              [{ FileName: item.FileName, FullPath: doneFilePath }],
+              cleanCabin,
+              cleanSeller,
+              [numPrefix]
+            );
+          }
+        );
+      }
+    );
+  };
+
+  // ========================================================================
+  // ORDER HISTORY ACTIONS
+  // ========================================================================
+  const handleSaveVoyage = (newVoyage: string) => {
+    const clean = sanitizePathToken(newVoyage, 'PO101126').toUpperCase();
+    setConfig((prev) => ({ ...prev, CurrentVoyage: clean }));
+    setStatusMessage(`Voyage set to ${clean}. Network synced successfully.`);
+    showAlert(
+      'Voyage Updated',
+      `Voyage set to ${clean}. Network synced successfully.`,
+      'info'
+    );
+  };
+
+  const handleLoadHistoryPhotos = (rec: HistoryRecord) => {
+    if (MACHINES.includes(rec.Machine as MachineName)) {
+      setConfig((prev) => ({ ...prev, SelectedMachine: rec.Machine as MachineName }));
+    }
+    const fileNames = rec.FilesRaw.split(' | ')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (fileNames.length === 0) {
+      showAlert(
+        'Files Not Found',
+        'Could not find the original file names for this order in the database.',
+        'error'
+      );
+      return;
+    }
+    const queryStr = fileNames.join(',');
+    setSearchText(queryStr);
+    runSearch(queryStr, { preserveCabin: rec.Cabin });
+  };
+
+  const handleInstantReprint = (rec: HistoryRecord) => {
+    const targetFiles = rec.FilesRaw.split(' | ')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (targetFiles.length === 0) {
+      showAlert(
+        'Error',
+        'Could not find file list for this order in the history file.',
+        'error'
+      );
+      return;
+    }
+
+    const cleanSize = rec.PrintSize.replace(' + Auto 4W', '')
+      .replace(' (Canvas Copy)', '')
+      .replace(' (canvas copy)', '');
+    const appendAuto4W = rec.PrintSize.includes('+ Auto 4W');
+    const totalLoggedQty = parseInt(rec.Quantity, 10) || 1;
+    const perPhotoQty = Math.max(1, Math.floor(totalLoggedQty / Math.max(1, targetFiles.length)));
+
+    const items = targetFiles.map((fn) => ({
+      FullPath: `${config.PrintedFolder}\\${getFileNameFromPath(fn)}`,
+    }));
+
+    const newOrderId = allocateOrderId();
+    const ticketPayload = buildPrintTicket({
+      config,
+      orderFirstName: rec.Category || 'Package',
+      orderLastName: 'REPRINT',
+      cabinNum: rec.Cabin,
+      printSize: cleanSize,
+      qty: perPhotoQty,
+      items,
+      appendAuto4W,
+      isFlattenedBorder: false,
+    });
+
+    logHistoryRecord({
+      Timestamp: formatTimestamp(),
+      OrderId: newOrderId,
+      Cabin: rec.Cabin,
+      Machine: rec.Machine,
+      PrintSize: rec.PrintSize,
+      Quantity: String(targetFiles.length * perPhotoQty),
+      Category: 'REPRINT',
+      FilesRaw: targetFiles.join(' | '),
+      TicketPayload: ticketPayload,
+    });
+
+    setStatusMessage(`Instant reprint dispatched as Order #${newOrderId} on ${rec.Machine}.`);
+    showAlert(
+      'Reprint Sent',
+      `Instant reprint successfully dispatched as Order ${newOrderId}`,
+      'info',
+      {
+        ticketPreview: ticketPayload,
+        ticketFileName: `${newOrderId}.txt`,
+      }
+    );
+  };
+
+  const handleViewHistoryOrderPhotos = (rec: HistoryRecord) => {
+    const fileNames = rec.FilesRaw.split(' | ')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (fileNames.length === 0) {
+      showAlert(
+        'Files Not Found',
+        'Could not find any photo filenames for this order in the history log.',
+        'info'
+      );
+      return;
+    }
+
+    const filePaths = fileNames.map(
+      (fn) => `${config.PrintedFolder}\\${getFileNameFromPath(fn)}`
+    );
+
+    setViewerOrder({
+      OrderId: rec.OrderId,
+      Cabin: rec.Cabin,
+      PrintSize: rec.PrintSize,
+      OrderType: rec.Category || 'Manual Order',
+      Qty: parseInt(rec.Quantity, 10) || 1,
+      SourcePath: `${config.OrdersFolder}\\${config.CurrentVoyage} Print History.xls`,
+      FilePaths: filePaths,
+    });
+  };
+
+  const handleClearVoyageHistory = () => {
+    setHistoryByVoyage((prev) => ({
+      ...prev,
+      [config.CurrentVoyage]: [],
+    }));
+    setStatusMessage(`Cleared order history for voyage ${config.CurrentVoyage}.`);
+  };
+
+  // ========================================================================
+  // OPERATOR KEYBOARD SHORTCUTS (Ctrl+F, Ctrl+P, Ctrl+H, F1, Esc) & ALT-TAB SEARCH RETURN
+  // ========================================================================
+  const executePrintRef = useRef(handleExecutePrint);
+  executePrintRef.current = handleExecutePrint;
+
+  const snapSearchInputToEnd = useCallback((shouldFocus: boolean) => {
+    const el = searchInputRef.current;
+    if (!el) return;
+    if (shouldFocus) el.focus();
+    const end = el.value.length;
+    try {
+      el.setSelectionRange(end, end);
+    } catch {
+      // ignore if input type doesn't support selectionRange
+    }
+    el.scrollLeft = el.scrollWidth;
+  }, []);
+
+  useEffect(() => {
+    const hasBlockingModal =
+      !!prompt ||
+      !!borderQueue ||
+      !!viewerOrder ||
+      importModalOpen ||
+      templatesOpen ||
+      mediaSizesOpen ||
+      settingsOpen ||
+      historyOpen ||
+      helpOpen;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (prompt) {
+          setPrompt(null);
+        } else if (borderQueue) {
+          setBorderQueue(null);
+          setStatusMessage('Print job cancelled during border adjustment.');
+        } else if (viewerOrder) {
+          setViewerOrder(null);
+        } else if (importModalOpen) {
+          setImportModalOpen(false);
+        } else if (templatesOpen) {
+          setTemplatesOpen(false);
+        } else if (mediaSizesOpen) {
+          setMediaSizesOpen(false);
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (historyOpen) {
+          setHistoryOpen(false);
+        } else if (helpOpen) {
+          setHelpOpen(false);
+        }
+        return;
+      }
+
+      if (e.key === 'F1' && !hasBlockingModal) {
+        e.preventDefault();
+        setHelpOpen(true);
+        return;
+      }
+
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+
+      if (key === 'f' && !hasBlockingModal) {
+        e.preventDefault();
+        snapSearchInputToEnd(true);
+      } else if (key === 'p' && !hasBlockingModal) {
+        e.preventDefault();
+        executePrintRef.current();
+      } else if (key === 'h' && !hasBlockingModal) {
+        e.preventDefault();
+        setHistoryOpen(true);
+      }
+    };
+
+    // When operator Alt-Tabs away to copy/read file names and tabs back, snap caret to end & scroll text left
+    const onWindowFocus = () => {
+      if (hasBlockingModal) return;
+      const el = searchInputRef.current;
+      if (!el || !el.value) return;
+      const active = document.activeElement;
+      if (active === el || active === document.body || active === null) {
+        window.requestAnimationFrame(() => snapSearchInputToEnd(true));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [
+    prompt,
+    borderQueue,
+    viewerOrder,
+    importModalOpen,
+    templatesOpen,
+    mediaSizesOpen,
+    settingsOpen,
+    historyOpen,
+    helpOpen,
+    snapSearchInputToEnd,
+  ]);
+
+  // ========================================================================
+  // GLOBAL DRAG & DROP HANDLERS
+  // ========================================================================
+  const onDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(true);
+  };
+  const onDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget === e.target) setIsDragOver(false);
+  };
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      addUploadedFiles(e.dataTransfer.files);
+    }
+  };
+
+  const activeBorderPhoto = borderQueue ? borderQueue.items[borderQueue.index] : null;
+
+  return (
+    <div
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className="min-h-screen w-full flex items-center justify-center p-2 sm:p-4 transition-colors duration-200"
+      style={{
+        backgroundColor: config.IsDarkModePreference ? '#181A1E' : '#DCE0E8',
+      }}
+    >
+      {showSplash && <SplashOverlay onDone={() => setShowSplash(false)} />}
+
+      {/* Main LabTools Desktop Window Frame */}
+      <div
+        className={`w-full max-w-[960px] rounded-[10px] border shadow-2xl overflow-hidden flex flex-col transition-colors duration-200 ${
+          isDragOver ? 'ring-2 ring-[#1884F7]' : ''
+        }`}
+        style={{
+          backgroundColor: palette.darkBackground,
+          borderColor: palette.cardBorderColor,
+          color: palette.textPrimary,
+        }}
+      >
+        {/* 1. PROMINENT TITLE BAR (APP NAME + SUPER-VISIBLE CURRENT VOYAGE) */}
+        <header
+          className="h-[38px] px-3.5 flex items-center justify-between gap-2 select-none border-b"
+          style={{
+            backgroundColor: palette.winBarBg,
+            borderColor: palette.cardBorderColor,
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-[130px]">
+            <img
+              src="/labtools_icon.ico"
+              alt="LabTools"
+              className="w-[18px] h-[18px] object-contain shrink-0"
+            />
+            <span
+              className="text-[13px] font-bold tracking-[0.01em] whitespace-nowrap"
+              style={{ color: palette.textPrimary }}
+            >
+              {APP_TITLE}
+            </span>
+          </div>
+
+          <div
+            className="text-[18px] font-extrabold tracking-[0.08em] uppercase text-center whitespace-nowrap"
+            style={{ color: palette.textAccentHeader }}
+            title="Active Cruise / Voyage Code"
+          >
+            {config.CurrentVoyage}
+          </div>
+
+          <div className="min-w-[130px] hidden sm:block" aria-hidden="true" />
+        </header>
+
+        {/* 2. ACTION HEADER BAR (THEME TOGGLE + INSTALL / HELP / HISTORY / SETTINGS) */}
+        <nav
+          className="min-h-[42px] px-3.5 py-1 flex items-center justify-between gap-2 select-none border-b"
+          style={{
+            backgroundColor: palette.navBarBg,
+            borderColor: palette.cardBorderColor,
+          }}
+        >
+          <div className="flex items-center gap-2.5">
+            <ThemeToggleSwitch
+              isDark={config.IsDarkModePreference}
+              onToggle={() =>
+                setConfig((prev) => ({
+                  ...prev,
+                  IsDarkModePreference: !prev.IsDarkModePreference,
+                }))
+              }
+            />
+            <span
+              className="hidden sm:inline text-[11.5px] font-medium whitespace-nowrap"
+              style={{ color: palette.textSecondary }}
+            >
+              {config.IsDarkModePreference ? 'Slate Dark' : 'Clean Light'}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 shrink-0">
+            <PWAInstallButton palette={palette} compact />
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              title="First-Time Operator Help Guide (F1)"
+              className="inline-flex items-center gap-1.5 px-2.5 h-[30px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              style={{
+                backgroundColor: palette.secondaryBackground,
+                borderColor: palette.cardBorderColor,
+                color: palette.textPrimary,
+              }}
+            >
+              <HelpCircle size={13} style={{ color: palette.textAccentHeader }} />
+              <span>Help</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              title="Voyage Order History (Ctrl+H)"
+              className="px-3 h-[30px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              style={{
+                backgroundColor: palette.secondaryBackground,
+                borderColor: palette.cardBorderColor,
+                color: palette.textPrimary,
+              }}
+            >
+              Voyage Order History
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="px-3 h-[30px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              style={{
+                backgroundColor: palette.secondaryBackground,
+                borderColor: palette.cardBorderColor,
+                color: palette.textPrimary,
+              }}
+            >
+              Settings / Folders
+            </button>
+          </div>
+        </nav>
+
+        {/* 3. MAIN WORKSPACE: 3-CARD LEFT COLUMN + 4-CARD RIGHT COLUMN (SIDE-BY-SIDE FROM MD/768PX) */}
+        <main className="p-3 grid grid-cols-1 md:grid-cols-[minmax(0,1.82fr)_minmax(265px,1fr)] gap-3">
+          {/* LEFT COLUMN */}
+          <div className="flex flex-col gap-3 min-w-0">
+            {/* CARD 1: SEARCH & PHOTO QUEUE */}
+            <LabCard title="SEARCH & PHOTO QUEUE" palette={palette}>
+              {/* Row 1: Expanded Search Input (Auto-Scroll Left) + Balanced Find & Clear All */}
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 mb-2">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchText}
+                  onChange={(e) => {
+                    const el = e.currentTarget;
+                    const val = el.value;
+                    const atEnd = (el.selectionStart ?? val.length) >= val.length - 1;
+                    setSearchText(val);
+                    if (atEnd) {
+                      window.requestAnimationFrame(() => {
+                        if (searchInputRef.current) {
+                          searchInputRef.current.scrollLeft =
+                            searchInputRef.current.scrollWidth;
+                        }
+                      });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      runSearch(searchText);
+                    }
+                  }}
+                  placeholder="Search Cabin, Order ID, or File... (Ctrl+F)"
+                  className="flex-1 min-w-[140px] h-[30px] px-2.5 rounded-[5px] border text-[13px] outline-none"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => runSearch(searchText)}
+                  disabled={isSearching}
+                  className="w-[100px] h-[30px] rounded-[5px] text-[12px] font-bold text-white cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap"
+                  style={{ backgroundColor: palette.accentBlue }}
+                >
+                  Find
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearAll}
+                  className="w-[104px] h-[30px] rounded-[5px] border text-[12px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                >
+                  Clear All
+                </button>
+              </div>
+
+              {/* Row 2: 3 Utility Buttons */}
+              <div className="grid grid-cols-3 gap-2 mb-2.5">
+                <button
+                  type="button"
+                  onClick={() => filePickerRef.current?.click()}
+                  className="h-[32px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                >
+                  Select Other Source
+                </button>
+                <input
+                  ref={filePickerRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) addUploadedFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="h-[32px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                >
+                  Import CSV / Clipboard
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCheckOrderIds}
+                  className="h-[32px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                >
+                  Check Order IDs
+                </button>
+              </div>
+
+              {/* Row 3: Checked File List + Select/Unselect/Count Sidebar */}
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_132px] gap-2.5">
+                <div
+                  className="h-[228px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                  }}
+                >
+                  {files.length === 0 ? (
+                    <div
+                      className="h-full flex flex-col items-center justify-center text-center px-4 gap-1.5"
+                      style={{ color: palette.textSecondary }}
+                    >
+                      <span className="text-[12.5px] font-semibold">
+                        No photos in queue
+                      </span>
+                      <span className="text-[11px] leading-snug">
+                        Search Cabin <strong style={{ color: palette.textPrimary }}>7204</strong>,{' '}
+                        <strong style={{ color: palette.textPrimary }}>8112</strong>,{' '}
+                        <strong style={{ color: palette.textPrimary }}>9045</strong>, Order{' '}
+                        <strong style={{ color: palette.textPrimary }}>2206840</strong>, or drag &amp; drop photos here
+                      </span>
+                    </div>
+                  ) : (
+                    files.map((item) => {
+                      const isSelected = item.id === selectedFileId;
+                      return (
+                        <div
+                          key={item.id}
+                          onClick={() => {
+                            setSelectedFileId(item.id);
+                            setPreviewUrl(item.PreviewUrl || null);
+                            setPreviewLabel(item.FileName);
+                          }}
+                          className="px-2.5 py-1.5 flex items-center gap-2 cursor-pointer text-[12.5px]"
+                          style={{
+                            backgroundColor: isSelected
+                              ? palette.accentBlue
+                              : 'transparent',
+                            color: isSelected ? '#FFFFFF' : palette.textPrimary,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={item.Checked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setFiles((prev) =>
+                                prev.map((f) =>
+                                  f.id === item.id ? { ...f, Checked: checked } : f
+                                )
+                              );
+                            }}
+                            className="cursor-pointer shrink-0"
+                          />
+                          <span className="truncate">{item.FileName}</span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Right Sidebar inside Card 1 */}
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFiles((prev) => prev.map((f) => ({ ...f, Checked: true })))
+                    }
+                    className="h-[34px] rounded-[5px] border text-[12px] font-bold cursor-pointer"
+                    style={{
+                      backgroundColor: palette.secondaryBackground,
+                      borderColor: palette.cardBorderColor,
+                      color: palette.textPrimary,
+                    }}
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFiles((prev) => prev.map((f) => ({ ...f, Checked: false })))
+                    }
+                    className="h-[34px] rounded-[5px] border text-[12px] font-bold cursor-pointer"
+                    style={{
+                      backgroundColor: palette.secondaryBackground,
+                      borderColor: palette.cardBorderColor,
+                      color: palette.textPrimary,
+                    }}
+                  >
+                    Unselect All
+                  </button>
+
+                  <div
+                    className="h-[82px] mt-1 rounded-[10px] border flex flex-col items-center justify-center text-center px-2"
+                    style={{
+                      backgroundColor: palette.secondaryBackground,
+                      borderColor: palette.cardBorderColor,
+                    }}
+                  >
+                    {files.length === 0 ? (
+                      <>
+                        <div className="text-[16px] font-bold leading-tight">0</div>
+                        <div className="text-[12px] font-bold">Files Found</div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-[13px] font-bold leading-snug">
+                          {checkedFiles.length} Checked
+                        </div>
+                        <div className="text-[12.5px] font-bold leading-snug">
+                          {files.length} Found
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Real-Time Loading Bar */}
+              <div className="h-[8px] mt-2">
+                {progress.visible && (
+                  <div
+                    className="w-full h-full rounded overflow-hidden"
+                    style={{ backgroundColor: palette.secondaryBackground }}
+                  >
+                    <div
+                      className="h-full"
+                      style={{
+                        width: `${progress.percent}%`,
+                        backgroundColor: palette.accentBlue,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            </LabCard>
+
+            {/* CARD 2: PRINT DISPATCH */}
+            <LabCard title="PRINT DISPATCH" palette={palette}>
+              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] lg:grid-cols-[minmax(0,1fr)_206px] gap-2.5 lg:gap-3 items-stretch">
+                <div className="flex flex-col gap-1.5 min-w-0">
+                  {/* Machine + Status */}
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <label className="text-[12px] font-bold w-[54px] shrink-0">
+                      Machine:
+                    </label>
+                    <select
+                      value={config.SelectedMachine}
+                      onChange={(e) =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          SelectedMachine: e.target.value as MachineName,
+                        }))
+                      }
+                      className="w-[112px] lg:w-[136px] h-[26px] px-1.5 lg:px-2 rounded border text-[12px] outline-none shrink-0"
+                      style={{
+                        backgroundColor: palette.secondaryBackground,
+                        borderColor: palette.cardBorderColor,
+                        color: palette.textPrimary,
+                      }}
+                    >
+                      {MACHINES.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      className="text-[11px] lg:text-[11.5px] font-bold truncate"
+                      style={{
+                        color:
+                          machineStatus === 'online'
+                            ? palette.statusGreen
+                            : machineStatus === 'offline'
+                            ? '#F05252'
+                            : '#E1AA00',
+                      }}
+                    >
+                      {machineStatus === 'online'
+                        ? '● Online (Ready)'
+                        : machineStatus === 'offline'
+                        ? '● Offline'
+                        : '● Checking...'}
+                    </span>
+                  </div>
+
+                  {/* Cabin + Qty + Auto 4W */}
+                  <div className="flex items-center gap-1.5 lg:gap-2 min-w-0">
+                    <label className="text-[12px] font-bold w-[44px] shrink-0">
+                      Cabin:
+                    </label>
+                    <input
+                      type="text"
+                      value={cabinNumber}
+                      onChange={(e) => setCabinNumber(e.target.value)}
+                      placeholder="e.g. 7204"
+                      className="w-[70px] lg:w-[86px] h-[26px] px-1.5 rounded border text-[12.5px] text-center outline-none shrink-0"
+                      style={{
+                        backgroundColor: palette.secondaryBackground,
+                        borderColor: palette.cardBorderColor,
+                        color: palette.textPrimary,
+                      }}
+                    />
+
+                    <label className="text-[12px] font-bold ml-0.5 shrink-0">Qty:</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={printQty}
+                      onChange={(e) =>
+                        setPrintQty(Math.max(1, Math.min(99, Number(e.target.value) || 1)))
+                      }
+                      className="w-[46px] lg:w-[52px] h-[26px] px-1 rounded border text-[12.5px] text-center outline-none shrink-0"
+                      style={{
+                        backgroundColor: palette.secondaryBackground,
+                        borderColor: palette.cardBorderColor,
+                        color: palette.textPrimary,
+                      }}
+                    />
+
+                    <label className="inline-flex items-center gap-1 text-[11.5px] lg:text-[12px] font-bold ml-0.5 cursor-pointer select-none whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={auto4W}
+                        onChange={(e) => setAuto4W(e.target.checked)}
+                      />
+                      Auto 4W
+                    </label>
+                  </div>
+
+                  {/* Size */}
+                  <div className="flex items-center gap-2">
+                    <label className="text-[12px] font-bold w-[46px] shrink-0">
+                      Size:
+                    </label>
+                    <select
+                      value={printSize}
+                      onChange={(e) => setPrintSize(e.target.value)}
+                      className="flex-1 h-[26px] px-2 rounded border text-[12px] outline-none"
+                      style={{
+                        backgroundColor: palette.secondaryBackground,
+                        borderColor: palette.cardBorderColor,
+                        color: palette.textPrimary,
+                      }}
+                    >
+                      {allPrintSizeOptions.map((sz) => (
+                        <option key={sz} value={sz}>
+                          {sz}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Order Type */}
+                  <div className="flex items-center gap-2">
+                    <label className="text-[12px] font-bold w-[46px] shrink-0">
+                      Type:
+                    </label>
+                    <select
+                      value={orderType}
+                      onChange={(e) => setOrderType(e.target.value)}
+                      className="flex-1 h-[25px] px-2 rounded border text-[12px] outline-none"
+                      style={{
+                        backgroundColor: palette.secondaryBackground,
+                        borderColor: palette.cardBorderColor,
+                        color: palette.textPrimary,
+                      }}
+                    >
+                      {ORDER_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* FULL-HEIGHT BIG PRINT BUTTON */}
+                <button
+                  type="button"
+                  onClick={handleExecutePrint}
+                  className="min-h-[70px] sm:min-h-full rounded-[6px] text-[20px] font-bold tracking-[0.06em] text-white cursor-pointer transition-opacity hover:opacity-95 active:scale-[0.99]"
+                  style={{ backgroundColor: palette.accentTeal }}
+                >
+                  PRINT
+                </button>
+              </div>
+            </LabCard>
+
+            {/* CARD 3: USB TRANSFER & CANVAS ORDER STUDIO */}
+            <LabCard title="USB TRANSFER & CANVAS ORDER STUDIO" palette={palette}>
+              {/* Top Half: USB & Downloads Transfer */}
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                <label className="text-[12px] font-bold">USB:</label>
+                <input
+                  type="text"
+                  value={usbDrive}
+                  onChange={(e) => setUsbDrive(e.target.value.toUpperCase())}
+                  onBlur={() => {
+                    if (usbDrive.trim()) {
+                      setConfig((prev) => ({ ...prev, UsbDrive: usbDrive.trim() }));
+                    }
+                  }}
+                  maxLength={2}
+                  className="w-[48px] h-[26px] px-1.5 rounded border text-[12.5px] font-bold text-center outline-none"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                />
+
+                <label className="text-[12px] font-bold ml-0.5 shrink-0">Cabin:</label>
+                <input
+                  type="text"
+                  value={cabinNumber}
+                  onChange={(e) => setCabinNumber(e.target.value)}
+                  placeholder="e.g. 7204"
+                  className="w-[74px] lg:w-[104px] h-[26px] px-1.5 lg:px-2 rounded border text-[12.5px] text-center outline-none shrink-0"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                />
+
+                <div className="flex-1 min-w-[160px] grid grid-cols-2 gap-1.5 lg:gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyToUsb}
+                    className="h-[31px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
+                    style={{ backgroundColor: palette.accentBlue }}
+                  >
+                    Copy To USB
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyToDownloads}
+                    className="h-[31px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
+                    style={{ backgroundColor: palette.accentBlue }}
+                  >
+                    Copy To DL
+                  </button>
+                </div>
+              </div>
+
+              {/* Subtle Divider */}
+              <div
+                className="my-2.5 h-[1px] w-full"
+                style={{ backgroundColor: palette.cardBorderColor }}
+              />
+
+              {/* Bottom Half: Canvas Order Studio */}
+              <div className="flex flex-col gap-2">
+                {/* Prominent Enlarged NEXT CANVAS NO. Readout Strip */}
+                <div
+                  className="px-3 py-1.5 rounded-[5px] border flex items-center justify-between gap-2"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                  }}
+                >
+                  <span
+                    className="text-[12.5px] font-extrabold uppercase tracking-[0.06em]"
+                    style={{ color: palette.textSecondary }}
+                  >
+                    NEXT CANVAS NO.
+                  </span>
+                  <span
+                    className="text-[20px] leading-none font-extrabold font-mono tabular-nums tracking-[0.06em]"
+                    style={{ color: palette.canvasHeaderText }}
+                  >
+                    {String(nextCanvasNumber).padStart(3, '0')}
+                  </span>
+                </div>
+
+                {/* Repositioned Inputs + Full-Height Post Canvas Order Button */}
+                <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] lg:grid-cols-[minmax(0,1fr)_192px] gap-2.5 items-stretch">
+                  <div className="flex flex-col gap-2 min-w-0">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <label className="text-[12px] font-bold shrink-0">Cabin:</label>
+                        <input
+                          type="text"
+                          value={cabinNumber}
+                          onChange={(e) => setCabinNumber(e.target.value)}
+                          placeholder="e.g. 7204"
+                          className="w-full min-w-0 h-[26px] px-2 rounded border text-[12.5px] text-center outline-none"
+                          style={{
+                            backgroundColor: palette.secondaryBackground,
+                            borderColor: palette.cardBorderColor,
+                            color: palette.textPrimary,
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <label className="text-[12px] font-bold shrink-0">Size:</label>
+                        <select
+                          value={canvasSize}
+                          onChange={(e) => setCanvasSize(e.target.value)}
+                          className="w-full min-w-0 h-[26px] px-1.5 rounded border text-[12px] outline-none"
+                          style={{
+                            backgroundColor: palette.secondaryBackground,
+                            borderColor: palette.cardBorderColor,
+                            color: palette.textPrimary,
+                          }}
+                        >
+                          {canvasSizeOptions.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <label className="text-[12px] font-bold shrink-0">Seller:</label>
+                      <input
+                        type="text"
+                        value={seller}
+                        onChange={(e) => setSeller(e.target.value)}
+                        placeholder="ID / Name"
+                        className="flex-1 min-w-0 h-[26px] px-2 rounded border text-[12.5px] text-center outline-none"
+                        style={{
+                          backgroundColor: palette.secondaryBackground,
+                          borderColor: palette.cardBorderColor,
+                          color: palette.textPrimary,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handlePostCanvasOrder}
+                    className="min-h-[54px] sm:min-h-full rounded-[6px] text-[13px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap px-3"
+                    style={{ backgroundColor: palette.accentTeal }}
+                  >
+                    Post Canvas Order
+                  </button>
+                </div>
+              </div>
+            </LabCard>
+          </div>
+
+          {/* RIGHT COLUMN — 4 STACKED CARDS */}
+          <div className="flex flex-col gap-3 min-w-0">
+            {/* R1: LIVE PREVIEW */}
+            <LabCard title="LIVE PREVIEW" palette={palette}>
+              <div className="w-full h-[202px] rounded-[5px] bg-[#121316] flex items-center justify-center overflow-hidden relative">
+                {previewUrl ? (
+                  <>
+                    <img
+                      src={previewUrl}
+                      alt={previewLabel || 'Live Photo Preview'}
+                      className="w-full h-full object-contain"
+                    />
+                    {previewLabel && (
+                      <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-black/70 text-[10.5px] text-slate-200 font-mono">
+                        {previewLabel}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <IdleLogoCanvas />
+                )}
+              </div>
+            </LabCard>
+
+            {/* R2: DIGITAL ORDER MONITOR */}
+            <LabCard title="DIGITAL ORDER MONITOR" palette={palette}>
+              <div
+                className={`h-[34px] flex items-center justify-center text-[13.5px] font-bold transition-opacity ${
+                  isFlashingOrder ? 'animate-pulse' : ''
+                }`}
+                style={{
+                  color: lastOrderText.startsWith('Waiting')
+                    ? palette.textSecondary
+                    : palette.statusGreen,
+                }}
+              >
+                {lastOrderText}
+              </div>
+            </LabCard>
+
+            {/* R3: CABIN ORDERS */}
+            <LabCard title={cabinOrdersTitle} palette={palette}>
+              <div
+                className="h-[138px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                style={{
+                  backgroundColor: palette.secondaryBackground,
+                  borderColor: palette.cardBorderColor,
+                }}
+              >
+                {cabinOrders.length === 0 ? (
+                  <div
+                    className="h-full flex items-center justify-center text-center px-3 text-[11.5px]"
+                    style={{ color: palette.textSecondary }}
+                  >
+                    Enter a cabin (e.g. 7204) and click &ldquo;Check Order IDs&rdquo;.
+                  </div>
+                ) : (
+                  cabinOrders.map((order) => {
+                    const isSelected = selectedCabinOrderId === order.OrderId;
+                    return (
+                      <div
+                        key={order.OrderId}
+                        onClick={() => {
+                          setSelectedCabinOrderId(order.OrderId);
+                          setStatusMessage(
+                            `Selected Order ${order.OrderId} (${order.FilePaths.length} photos) - Double-click to view & select photos.`
+                          );
+                        }}
+                        onDoubleClick={() => setViewerOrder(order)}
+                        title="Double-click to view & select photos"
+                        className="px-2.5 h-[27px] flex items-center justify-between gap-2 cursor-pointer text-[12px]"
+                        style={{
+                          backgroundColor: isSelected
+                            ? palette.accentBlue
+                            : 'transparent',
+                          color: isSelected ? '#FFFFFF' : palette.textPrimary,
+                        }}
+                      >
+                        <span className="font-bold shrink-0">#{order.OrderId}</span>
+                        <span
+                          className="text-[11px] font-bold truncate"
+                          style={{
+                            color: isSelected ? '#FFFFFF' : palette.textAccentHeader,
+                          }}
+                        >
+                          {order.FilePaths.length} photo
+                          {order.FilePaths.length === 1 ? '' : 's'}
+                          {order.PrintSize ? ` • ${order.PrintSize}` : ''}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </LabCard>
+
+            {/* R4: HUBAPP CANVAS ORDERS */}
+            <LabCard
+              title={`HUBAPP CANVAS ORDERS (${hubCanvasOrders.length})`}
+              palette={palette}
+            >
+              <div
+                className="h-[144px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                style={{
+                  backgroundColor: palette.secondaryBackground,
+                  borderColor: palette.cardBorderColor,
+                }}
+              >
+                {hubCanvasOrders.length === 0 ? (
+                  <div
+                    className="h-full flex items-center justify-center text-center px-3 text-[11.5px]"
+                    style={{ color: palette.textSecondary }}
+                  >
+                    All HubApp canvas orders processed.
+                  </div>
+                ) : (
+                  hubCanvasOrders.map((item) => {
+                    const isSelected = selectedHubId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => {
+                          setSelectedHubId(item.id);
+                          setPreviewUrl(item.PreviewUrl || null);
+                          setPreviewLabel(item.FileName);
+                          setStatusMessage(
+                            `HubApp Canvas: Cabin ${item.Cabin} • ${item.CanvasSize} • ${item.PhotoName} (${item.Seller}) - Double-click to post.`
+                          );
+                        }}
+                        onDoubleClick={() => handlePostHubCanvasItem(item)}
+                        title="Double-click to post canvas order"
+                        className="px-2 py-1 flex items-center gap-2 cursor-pointer border-b last:border-b-0"
+                        style={{
+                          backgroundColor: isSelected
+                            ? palette.accentBlue
+                            : 'transparent',
+                          borderColor: palette.cardBorderColor,
+                          color: isSelected ? '#FFFFFF' : palette.textPrimary,
+                        }}
+                      >
+                        <div className="w-[40px] h-[30px] rounded-[3px] bg-[#18191D] border border-zinc-600 overflow-hidden shrink-0">
+                          {item.PreviewUrl && (
+                            <img
+                              src={item.PreviewUrl}
+                              alt={item.PhotoName}
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0 leading-tight">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11.5px] font-bold truncate">
+                              Cabin {item.Cabin || '?'} • {item.CanvasSize}
+                            </span>
+                            <span
+                              className="text-[10.5px] font-bold shrink-0"
+                              style={{
+                                color: isSelected
+                                  ? '#FFFFFF'
+                                  : palette.textAccentHeader,
+                              }}
+                            >
+                              [{item.Seller}]
+                            </span>
+                          </div>
+                          <div
+                            className="text-[10.5px] truncate mt-0.5"
+                            style={{
+                              color: isSelected ? '#E1EEFF' : palette.textSecondary,
+                            }}
+                          >
+                            {item.PhotoName}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </LabCard>
+          </div>
+        </main>
+
+        {/* 4. UNIFIED BOTTOM STATUS BAR */}
+        <footer
+          className="h-[34px] px-4 flex items-center justify-between gap-3 border-t text-[12px] font-bold select-none"
+          style={{
+            backgroundColor: palette.navBarBg,
+            borderColor: palette.cardBorderColor,
+          }}
+        >
+          <div className="truncate tabular-nums" style={{ color: palette.textPrimary }}>
+            ● {statusMessage}
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
+            {!isOnline && (
+              <span style={{ color: '#F59E0B' }}>● Offline Mode</span>
+            )}
+            <span
+              className="text-[10.5px] font-medium opacity-75"
+              style={{ color: palette.textSecondary }}
+            >
+              Created by Gil
+            </span>
+            <span
+              className="h-[12px] w-[1px] opacity-60"
+              style={{ backgroundColor: palette.cardBorderColor }}
+              aria-hidden="true"
+            />
+            <span
+              style={{
+                color: config.HybridShip ? palette.statusGreen : palette.textSecondary,
+              }}
+            >
+              {config.HybridShip ? '● HybridShip ON' : '○ HybridShip OFF'}
+            </span>
+          </div>
+        </footer>
+      </div>
+
+      {/* MODALS */}
+      <HelpModal
+        open={helpOpen}
+        palette={palette}
+        onClose={() => setHelpOpen(false)}
+      />
+
+      <OrderHistoryModal
+        open={historyOpen}
+        palette={palette}
+        currentVoyage={config.CurrentVoyage}
+        records={currentVoyageRecords}
+        onClose={() => setHistoryOpen(false)}
+        onSaveVoyage={handleSaveVoyage}
+        onLoadPhotos={handleLoadHistoryPhotos}
+        onViewOrderPhotos={handleViewHistoryOrderPhotos}
+        onInstantReprint={handleInstantReprint}
+        onClearHistory={handleClearVoyageHistory}
+        onAlert={showAlert}
+        onConfirm={showConfirm}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        palette={palette}
+        config={config}
+        onClose={() => setSettingsOpen(false)}
+        onSaveConfig={(updated, syncAllPcs) => {
+          setConfig(updated);
+          if (syncAllPcs) {
+            setStatusMessage('Synced all folder paths across all PCs.');
+          }
+        }}
+        onOpenMediaSizes={() => setMediaSizesOpen(true)}
+        onOpenTemplates={() => setTemplatesOpen(true)}
+        onConfirm={showConfirm}
+        onAlert={showAlert}
+      />
+
+      <MediaSizeManagerModal
+        open={mediaSizesOpen}
+        palette={palette}
+        config={config}
+        onClose={() => setMediaSizesOpen(false)}
+        onUpdateConfig={(updated) => setConfig(updated)}
+        onAlert={showAlert}
+        onConfirm={showConfirm}
+      />
+
+      <TemplateManagerModal
+        open={templatesOpen}
+        palette={palette}
+        config={config}
+        onClose={() => setTemplatesOpen(false)}
+        onUpdateConfig={(updated) => setConfig(updated)}
+        onAlert={showAlert}
+      />
+
+      <ImportListModal
+        open={importModalOpen}
+        palette={palette}
+        onClose={() => setImportModalOpen(false)}
+        onImportRawText={handleImportRawList}
+      />
+
+      <OrderPhotoViewerModal
+        order={viewerOrder}
+        palette={palette}
+        resolvePreviewUrl={resolvePreviewUrlForPath}
+        onClose={() => setViewerOrder(null)}
+        onImportSelected={handleImportPhotosFromOrder}
+        onAlert={showAlert}
+      />
+
+      <BorderAdjustModal
+        open={!!borderQueue && !!activeBorderPhoto}
+        palette={palette}
+        photoFileName={activeBorderPhoto?.FileName || ''}
+        photoUrl={
+          activeBorderPhoto?.PreviewUrl ||
+          (activeBorderPhoto ? resolvePreviewUrlForPath(activeBorderPhoto.FullPath) || '' : '')
+        }
+        borderUrl={borderQueue?.borderUrl || ''}
+        isDualPhoto={!!borderQueue?.isDual}
+        currentStepIndex={borderQueue?.index || 0}
+        totalSteps={borderQueue?.items.length || 1}
+        onApply={handleBorderApply}
+        onCancel={() => {
+          setBorderQueue(null);
+          setStatusMessage('Print job cancelled during border adjustment.');
+        }}
+      />
+
+      <PromptDialog
+        prompt={prompt}
+        palette={palette}
+        onClose={() => setPrompt(null)}
+      />
+    </div>
+  );
+}
