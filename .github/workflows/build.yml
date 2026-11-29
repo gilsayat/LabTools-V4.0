@@ -17,11 +17,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
 
       - name: Install dependencies & build optimized web bundle
+        shell: pwsh
         run: |
-          npm ci
+          if (Test-Path package-lock.json) { npm ci } else { npm install }
           npm run build
 
       - name: Setup .NET 8 SDK (WebView2 Portable Host)
@@ -29,12 +29,23 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Generate lightweight WebView2 single-file portable host
+      - name: Generate lightweight single-file WebView2 portable host
         shell: pwsh
         run: |
           $hostDir = "portable-host"
-          New-Item -ItemType Directory -Force -Path $hostDir | Out-Null
-          Copy-Item -Recurse -Force "dist" "$hostDir/wwwroot"
+          if (Test-Path $hostDir) { Remove-Item -Recurse -Force $hostDir }
+          New-Item -ItemType Directory -Force -Path "$hostDir/wwwroot" | Out-Null
+
+          # Copy only runtime web assets needed inside the desktop EXE (keeps EXE tiny, ~1.5-2.5 MB)
+          Copy-Item -Recurse -Force "dist/*" "$hostDir/wwwroot/"
+          Remove-Item -Force -ErrorAction SilentlyContinue `
+            "$hostDir/wwwroot/pwa-*.png", `
+            "$hostDir/wwwroot/apple-touch-icon.png", `
+            "$hostDir/wwwroot/sw.js", `
+            "$hostDir/wwwroot/registerSW.js", `
+            "$hostDir/wwwroot/manifest.webmanifest", `
+            "$hostDir/wwwroot/workbox-*.js"
+
           Copy-Item -Force "public/labtools_icon.ico" "$hostDir/labtools_icon.ico"
 
           @'
@@ -46,15 +57,21 @@ jobs:
               <ImplicitUsings>enable</ImplicitUsings>
               <Nullable>enable</Nullable>
               <AssemblyName>LabTools-v4.0-Portable</AssemblyName>
+              <Product>LabTools v4.0</Product>
+              <Version>4.0.0</Version>
+              <FileVersion>4.0.0.0</FileVersion>
               <ApplicationIcon>labtools_icon.ico</ApplicationIcon>
               <PublishSingleFile>true</PublishSingleFile>
               <SelfContained>false</SelfContained>
               <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
               <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+              <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+              <DebugType>none</DebugType>
+              <DebugSymbols>false</DebugSymbols>
             </PropertyGroup>
             <ItemGroup>
               <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-              <EmbeddedResource Include="wwwroot\**\*" />
+              <EmbeddedResource Include="wwwroot\**\*" LogicalName="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" />
             </ItemGroup>
           </Project>
           '@ | Set-Content "$hostDir/LabToolsPortable.csproj"
@@ -93,6 +110,15 @@ jobs:
                           BackColor = Color.FromArgb(24, 26, 30),
                       };
 
+                      try
+                      {
+                          form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                      }
+                      catch
+                      {
+                          // fallback to default icon
+                      }
+
                       var webView = new WebView2 { Dock = DockStyle.Fill };
                       form.Controls.Add(webView);
 
@@ -120,18 +146,19 @@ jobs:
 
                   private static void ExtractEmbeddedWebBundle(string targetRoot)
                   {
+                      if (Directory.Exists(targetRoot))
+                      {
+                          try { Directory.Delete(targetRoot, true); } catch { }
+                      }
                       Directory.CreateDirectory(targetRoot);
+
                       var asm = Assembly.GetExecutingAssembly();
-                      const string marker = ".wwwroot.";
+                      const string prefix = "wwwroot/";
                       foreach (var res in asm.GetManifestResourceNames())
                       {
-                          int idx = res.IndexOf(marker, StringComparison.Ordinal);
-                          if (idx < 0) continue;
-                          string rel = res[(idx + marker.Length)..];
-                          // Restore folder separator before assets/
-                          string filePath = rel.StartsWith("assets.", StringComparison.Ordinal)
-                              ? Path.Combine(targetRoot, "assets", rel["assets.".Length..])
-                              : Path.Combine(targetRoot, rel);
+                          if (!res.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                          string rel = res[prefix.Length..].Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                          string filePath = Path.Combine(targetRoot, rel);
                           Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
                           using var s = asm.GetManifestResourceStream(res);
                           if (s == null) continue;
@@ -143,13 +170,17 @@ jobs:
           }
           '@ | Set-Content "$hostDir/Program.cs"
 
-      - name: Publish compact portable Windows EXE
-        run: dotnet publish portable-host/LabToolsPortable.csproj -c Release -r win-x64 -o release-portable
+      - name: Publish single-file portable Windows EXE
+        shell: pwsh
+        run: |
+          dotnet publish portable-host/LabToolsPortable.csproj -c Release -r win-x64 -o release-portable
+          $exe = Get-Item "release-portable/LabTools-v4.0-Portable.exe"
+          $mb = [math]::Round($exe.Length / 1MB, 2)
+          Write-Host "Built single-file portable EXE: $($exe.Name) ($mb MB)"
+          Get-ChildItem release-portable
 
-      - name: Upload Portable EXE Artifact
+      - name: Upload Single-File Portable EXE Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LabTools-v4.0-Portable-Win64
-          path: |
-            release-portable/LabTools-v4.0-Portable.exe
-            dist/
+          path: release-portable/LabTools-v4.0-Portable.exe
