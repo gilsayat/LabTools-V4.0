@@ -182,16 +182,18 @@ namespace LabTools.Views
           <RowDefinition Height=""Auto""/>
         </Grid.RowDefinitions>
         <TextBlock x:Name=""TxtSelectionInfo"" Text=""ORDER PHOTOS"" Style=""{DynamicResource CardHeaderTextStyle}""/>
-        <ListBox x:Name=""LstOrderPhotos"" Grid.Row=""1"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"">
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <CheckBox IsChecked=""{Binding IsChecked, Mode=TwoWay}"" Content=""{Binding FileName}"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5"" Margin=""2,2""/>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
+        <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
+          <ListBox x:Name=""LstOrderPhotos"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <CheckBox IsChecked=""{Binding IsChecked, Mode=TwoWay}"" Content=""{Binding FileName}"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5"" Margin=""2,2""/>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Border>
         <StackPanel Grid.Row=""2"" Orientation=""Horizontal"" Margin=""0,8,0,0"">
-          <Button x:Name=""BtnSelectAll"" Content=""Select All"" Height=""26"" Style=""{DynamicResource SecondaryFluentButtonStyle}"" Margin=""0,0,6,0""/>
-          <Button x:Name=""BtnUnselectAll"" Content=""Unselect All"" Height=""26"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+          <Button x:Name=""BtnSelectAll"" Content=""Select All"" Height=""28"" Padding=""12,0"" Style=""{DynamicResource SecondaryFluentButtonStyle}"" Margin=""0,0,6,0""/>
+          <Button x:Name=""BtnUnselectAll"" Content=""Unselect All"" Height=""28"" Padding=""12,0"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
         </StackPanel>
       </Grid>
     </Border>

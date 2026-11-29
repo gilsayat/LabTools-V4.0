@@ -56,7 +56,7 @@ namespace LabTools.Views
             var tb = new System.Windows.Controls.TextBox
             {
                 Text = initialValue ?? "",
-                Height = 30,
+                Height = 34,
                 Margin = new Thickness(0, 0, 8, 0),
                 Style = (Style)FindResource("FluentInputTextBoxStyle")
             };
@@ -66,7 +66,7 @@ namespace LabTools.Views
             var btn = new System.Windows.Controls.Button
             {
                 Content = "Browse",
-                Height = 30,
+                Height = 34,
                 Tag = key,
                 Style = (Style)FindResource("SecondaryFluentButtonStyle")
             };

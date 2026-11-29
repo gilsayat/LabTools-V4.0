@@ -62,8 +62,8 @@ namespace LabTools.Views
               <ColumnDefinition Width=""80""/>
             </Grid.ColumnDefinitions>
             <TextBlock Grid.Column=""0"" Text=""Master Sync Folder:"" Style=""{DynamicResource FieldLabelStyle}""/>
-            <TextBox x:Name=""TxtMasterSync"" Grid.Column=""1"" Height=""30"" Margin=""0,0,8,0"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
-            <Button x:Name=""BtnBrowseMasterSync"" Grid.Column=""2"" Content=""Browse"" Height=""30"" Tag=""MasterSync"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+            <TextBox x:Name=""TxtMasterSync"" Grid.Column=""1"" Height=""34"" Margin=""0,0,8,0"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+            <Button x:Name=""BtnBrowseMasterSync"" Grid.Column=""2"" Content=""Browse"" Height=""34"" Tag=""MasterSync"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
           </Grid>
 
           <CheckBox x:Name=""ChkHybridShip"" Style=""{DynamicResource FluentCapsuleToggleStyle}"">

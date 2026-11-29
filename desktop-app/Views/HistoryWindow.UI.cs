@@ -61,8 +61,8 @@ namespace LabTools.Views
 
       <StackPanel Grid.Row=""0"" Orientation=""Horizontal"" VerticalAlignment=""Center"">
         <TextBlock Text=""Active Voyage Code:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,8,0""/>
-        <TextBox x:Name=""TxtVoyage"" Width=""140"" Height=""30"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" CharacterCasing=""Upper"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Margin=""0,0,8,0""/>
-        <Button x:Name=""BtnSaveVoyage"" Content=""Update &amp; Sync Voyage"" Height=""30"" Style=""{DynamicResource PrimaryBlueButtonStyle}""/>
+        <TextBox x:Name=""TxtVoyage"" Width=""146"" Height=""34"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" CharacterCasing=""Upper"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Margin=""0,0,8,0""/>
+        <Button x:Name=""BtnSaveVoyage"" Content=""Update &amp; Sync Voyage"" Height=""34"" Padding=""14,0"" Style=""{DynamicResource PrimaryBlueButtonStyle}""/>
       </StackPanel>
 
       <Border Grid.Row=""2"" Background=""{DynamicResource LabSummaryBgBrush}"" BorderBrush=""{DynamicResource LabHairlineBrush}"" BorderThickness=""1"" CornerRadius=""8"" Padding=""12,7"">

@@ -137,10 +137,10 @@ namespace LabTools
                 SetBrush(res, "LabCanvasBrush", "#CCF2F4F8");
                 SetBrush(res, "LabTitleBarBrush", "#E4E8ECF4");
                 SetBrush(res, "LabCardBrush", "#F5FFFFFF");
-                SetBrush(res, "LabCardBorderBrush", "#D5DCE6");
-                SetBrush(res, "LabHairlineBrush", "#DCE2EC");
-                SetBrush(res, "LabInputBgBrush", "#FFF8FAFD");
-                SetBrush(res, "LabInputBorderBrush", "#C8D0DC");
+                SetBrush(res, "LabCardBorderBrush", "#CFD8E4");
+                SetBrush(res, "LabHairlineBrush", "#D8E0EC");
+                SetBrush(res, "LabInputBgBrush", "#FFF3F6FB");
+                SetBrush(res, "LabInputBorderBrush", "#BFCAD9");
                 SetBrush(res, "LabSecondaryBtnBrush", "#EDF0F5");
                 SetBrush(res, "LabSecondaryBtnBorderBrush", "#CFD6E2");
                 SetBrush(res, "LabTextPrimaryBrush", "#181B22");

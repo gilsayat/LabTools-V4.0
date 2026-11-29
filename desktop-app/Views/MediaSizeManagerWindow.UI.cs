@@ -72,7 +72,9 @@ namespace LabTools.Views
           <RowDefinition Height=""*""/>
         </Grid.RowDefinitions>
         <TextBlock Text=""CONFIGURED SIZES"" Style=""{DynamicResource CardHeaderTextStyle}""/>
-        <ListBox x:Name=""LstSizes"" Grid.Row=""1"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontSize=""12""/>
+        <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
+          <ListBox x:Name=""LstSizes"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontSize=""12""/>
+        </Border>
       </Grid>
     </Border>
 
@@ -80,7 +82,7 @@ namespace LabTools.Views
       <StackPanel>
         <TextBlock Text=""RULE CONFIGURATION"" Style=""{DynamicResource CardHeaderTextStyle}""/>
         <TextBlock Text=""Display Size Name:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,0,4""/>
-        <TextBox x:Name=""TxtName"" Height=""30"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Margin=""0,0,0,10""/>
+        <TextBox x:Name=""TxtName"" Height=""34"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Margin=""0,0,0,10""/>
 
         <TextBlock Text=""Block 1 Size / PrintName:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,0,4""/>
         <Grid Margin=""0,0,0,10"">
@@ -89,11 +91,11 @@ namespace LabTools.Views
             <ColumnDefinition Width=""8""/>
             <ColumnDefinition Width=""*""/>
           </Grid.ColumnDefinitions>
-          <TextBox x:Name=""TxtBlock1Size"" Grid.Column=""0"" Height=""30"" Tag=""Size (e.g. 8x10)"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
-          <TextBox x:Name=""TxtBlock1PrintName"" Grid.Column=""2"" Height=""30"" Tag=""PrintName"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+          <TextBox x:Name=""TxtBlock1Size"" Grid.Column=""0"" Height=""34"" Tag=""Size (e.g. 8x10)"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+          <TextBox x:Name=""TxtBlock1PrintName"" Grid.Column=""2"" Height=""34"" Tag=""PrintName"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
         </Grid>
 
-        <CheckBox x:Name=""ChkMultiBlock"" Content=""Enable Second Block (Combo Print)"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontWeight=""SemiBold"" FontSize=""11.5"" Margin=""0,0,0,8""/>
+        <CheckBox x:Name=""ChkMultiBlock"" Content=""Enable Second Block (Combo Print)"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontWeight=""SemiBold"" FontSize=""12"" Padding=""6,0,0,0"" VerticalContentAlignment=""Center"" Margin=""0,0,0,8""/>
 
         <TextBlock Text=""Block 2 Size / PrintName:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,0,4""/>
         <Grid Margin=""0,0,0,12"">
@@ -102,13 +104,13 @@ namespace LabTools.Views
             <ColumnDefinition Width=""8""/>
             <ColumnDefinition Width=""*""/>
           </Grid.ColumnDefinitions>
-          <TextBox x:Name=""TxtBlock2Size"" Grid.Column=""0"" Height=""30"" Tag=""Size (e.g. 4W)"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
-          <TextBox x:Name=""TxtBlock2PrintName"" Grid.Column=""2"" Height=""30"" Tag=""PrintName"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+          <TextBox x:Name=""TxtBlock2Size"" Grid.Column=""0"" Height=""34"" Tag=""Size (e.g. 4W)"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+          <TextBox x:Name=""TxtBlock2PrintName"" Grid.Column=""2"" Height=""34"" Tag=""PrintName"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
         </Grid>
 
         <StackPanel Orientation=""Horizontal"">
-          <Button x:Name=""BtnSaveRule"" Content=""Save / Add Rule"" Height=""32"" Style=""{DynamicResource PrimaryTealButtonStyle}"" Margin=""0,0,8,0""/>
-          <Button x:Name=""BtnRemove"" Content=""Remove Selected"" Height=""32"" Style=""{DynamicResource DangerFluentButtonStyle}""/>
+          <Button x:Name=""BtnSaveRule"" Content=""Save / Add Rule"" Height=""34"" Padding=""14,0"" Style=""{DynamicResource PrimaryTealButtonStyle}"" Margin=""0,0,8,0""/>
+          <Button x:Name=""BtnRemove"" Content=""Remove Selected"" Height=""34"" Padding=""14,0"" Style=""{DynamicResource DangerFluentButtonStyle}""/>
         </StackPanel>
       </StackPanel>
     </Border>

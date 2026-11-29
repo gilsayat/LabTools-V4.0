@@ -105,7 +105,7 @@ namespace LabTools.Themes
     <Setter Property=""FontFamily"" Value=""{DynamicResource LabFontBody}""/>
     <Setter Property=""FontSize"" Value=""12""/>
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
-    <Setter Property=""Padding"" Value=""12,6""/>
+    <Setter Property=""Padding"" Value=""12,0""/>
     <Setter Property=""Cursor"" Value=""Hand""/>
     <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
     <Setter Property=""Template"">
@@ -175,7 +175,7 @@ namespace LabTools.Themes
     <Setter Property=""FontFamily"" Value=""{DynamicResource LabFontBody}""/>
     <Setter Property=""FontSize"" Value=""12""/>
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
-    <Setter Property=""Padding"" Value=""12,6""/>
+    <Setter Property=""Padding"" Value=""12,0""/>
     <Setter Property=""Cursor"" Value=""Hand""/>
     <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
     <Setter Property=""Template"">
@@ -245,7 +245,7 @@ namespace LabTools.Themes
     <Setter Property=""FontFamily"" Value=""{DynamicResource LabFontBody}""/>
     <Setter Property=""FontSize"" Value=""12""/>
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
-    <Setter Property=""Padding"" Value=""12,6""/>
+    <Setter Property=""Padding"" Value=""12,0""/>
     <Setter Property=""Cursor"" Value=""Hand""/>
     <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
     <Setter Property=""Template"">
@@ -295,7 +295,7 @@ namespace LabTools.Themes
     <Setter Property=""FontFamily"" Value=""{DynamicResource LabFontBody}""/>
     <Setter Property=""FontSize"" Value=""11.5""/>
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
-    <Setter Property=""Padding"" Value=""10,5""/>
+    <Setter Property=""Padding"" Value=""10,0""/>
     <Setter Property=""Cursor"" Value=""Hand""/>
     <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
     <Setter Property=""Template"">
@@ -460,7 +460,7 @@ namespace LabTools.Themes
     <Setter Property=""BorderThickness"" Value=""1""/>
     <Setter Property=""FontFamily"" Value=""{DynamicResource LabFontBody}""/>
     <Setter Property=""FontSize"" Value=""12""/>
-    <Setter Property=""Padding"" Value=""8,4""/>
+    <Setter Property=""Padding"" Value=""8,0""/>
     <Setter Property=""VerticalContentAlignment"" Value=""Center""/>
     <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
     <Setter Property=""Template"">

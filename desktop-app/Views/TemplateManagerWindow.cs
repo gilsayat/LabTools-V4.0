@@ -130,7 +130,9 @@ namespace LabTools.Views
           <RowDefinition Height=""*""/>
         </Grid.RowDefinitions>
         <TextBlock Text=""REGISTERED TEMPLATES"" Style=""{DynamicResource CardHeaderTextStyle}""/>
-        <ListBox x:Name=""LstTemplates"" Grid.Row=""1"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5""/>
+        <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
+          <ListBox x:Name=""LstTemplates"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5""/>
+        </Border>
       </Grid>
     </Border>
 
@@ -143,18 +145,18 @@ namespace LabTools.Views
             <ColumnDefinition Width=""8""/>
             <ColumnDefinition Width=""*""/>
             <ColumnDefinition Width=""8""/>
-            <ColumnDefinition Width=""78""/>
+            <ColumnDefinition Width=""82""/>
           </Grid.ColumnDefinitions>
-          <TextBox x:Name=""TxtTemplateName"" Grid.Column=""0"" Height=""30"" Tag=""Template Name"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
-          <TextBox x:Name=""TxtTemplatePath"" Grid.Column=""2"" Height=""30"" Tag=""Path to Border PNG"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
-          <Button x:Name=""BtnBrowse"" Grid.Column=""4"" Content=""Browse"" Height=""30"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+          <TextBox x:Name=""TxtTemplateName"" Grid.Column=""0"" Height=""34"" Tag=""Template Name"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+          <TextBox x:Name=""TxtTemplatePath"" Grid.Column=""2"" Height=""34"" Tag=""Path to Border PNG"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+          <Button x:Name=""BtnBrowse"" Grid.Column=""4"" Content=""Browse"" Height=""34"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
         </Grid>
 
         <Grid>
-          <CheckBox x:Name=""ChkIsDual"" Content=""Dual-Photo Split Border Template"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontWeight=""SemiBold"" FontSize=""11.5"" VerticalAlignment=""Center"" HorizontalAlignment=""Left""/>
+          <CheckBox x:Name=""ChkIsDual"" Content=""Dual-Photo Split Border Template"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontWeight=""SemiBold"" FontSize=""12"" Padding=""6,0,0,0"" VerticalContentAlignment=""Center"" VerticalAlignment=""Center"" HorizontalAlignment=""Left""/>
           <StackPanel Orientation=""Horizontal"" HorizontalAlignment=""Right"">
-            <Button x:Name=""BtnAdd"" Content=""Save Template"" Height=""30"" Style=""{DynamicResource PrimaryTealButtonStyle}"" Margin=""0,0,8,0""/>
-            <Button x:Name=""BtnRemove"" Content=""Remove"" Height=""30"" Style=""{DynamicResource DangerFluentButtonStyle}""/>
+            <Button x:Name=""BtnAdd"" Content=""Save Template"" Height=""34"" Padding=""14,0"" Style=""{DynamicResource PrimaryTealButtonStyle}"" Margin=""0,0,8,0""/>
+            <Button x:Name=""BtnRemove"" Content=""Remove"" Height=""34"" Padding=""14,0"" Style=""{DynamicResource DangerFluentButtonStyle}""/>
           </StackPanel>
         </Grid>
       </StackPanel>

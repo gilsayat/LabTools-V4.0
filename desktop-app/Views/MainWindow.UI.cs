@@ -43,7 +43,7 @@ namespace LabTools.Views
 
         private void InitializeComponent()
         {
-            XamlViewHelper.ConfigureFluentWindow(this, "LabTools v4.0", 1040, 790, ResizeMode.CanMinimize, WindowStartupLocation.CenterScreen);
+            XamlViewHelper.ConfigureFluentWindow(this, "LabTools v4.0", 980, 820, ResizeMode.CanMinimize, WindowStartupLocation.CenterScreen);
             AllowDrop = true;
             DragEnter += Window_DragEnter;
             Drop += Window_Drop;
@@ -222,7 +222,7 @@ namespace LabTools.Views
   <!-- ROW 2: MAIN 2-COLUMN WORKSPACE -->
   <Grid Grid.Row=""2"" Margin=""14,6,14,8"">
     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width=""570""/>
+      <ColumnDefinition Width=""562""/>
       <ColumnDefinition Width=""12""/>
       <ColumnDefinition Width=""*""/>
     </Grid.ColumnDefinitions>
@@ -256,28 +256,28 @@ namespace LabTools.Views
             </Border>
           </Grid>
 
-          <Grid Grid.Row=""1"" Margin=""0,0,0,7"">
+          <Grid Grid.Row=""1"" Margin=""0,0,0,8"">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width=""*""/>
               <ColumnDefinition Width=""7""/>
-              <ColumnDefinition Width=""74""/>
+              <ColumnDefinition Width=""80""/>
               <ColumnDefinition Width=""6""/>
-              <ColumnDefinition Width=""68""/>
+              <ColumnDefinition Width=""72""/>
             </Grid.ColumnDefinitions>
 
-            <TextBox x:Name=""TxtSearch"" Grid.Column=""0"" Height=""32"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Tag=""FileName - OrderID - Cabin No""/>
+            <TextBox x:Name=""TxtSearch"" Grid.Column=""0"" Height=""34"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Tag=""FileName - OrderID - Cabin No""/>
 
-            <Button x:Name=""BtnFind"" Grid.Column=""2"" Height=""32"" Style=""{DynamicResource PrimaryBlueButtonStyle}"">
+            <Button x:Name=""BtnFind"" Grid.Column=""2"" Height=""34"" Style=""{DynamicResource PrimaryBlueButtonStyle}"">
               <StackPanel Orientation=""Horizontal"">
                 <Path Data=""{DynamicResource IconSearch}"" Stroke=""White"" StrokeThickness=""1.8"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,5,0""/>
                 <TextBlock Text=""Find""/>
               </StackPanel>
             </Button>
 
-            <Button x:Name=""BtnClearAll"" Grid.Column=""4"" Height=""32"" Content=""Clear"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+            <Button x:Name=""BtnClearAll"" Grid.Column=""4"" Height=""34"" Content=""Clear"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
           </Grid>
 
-          <Grid Grid.Row=""2"" Margin=""0,0,0,6"">
+          <Grid Grid.Row=""2"" Margin=""0,0,0,8"">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width=""*""/>
               <ColumnDefinition Width=""7""/>
@@ -286,23 +286,23 @@ namespace LabTools.Views
               <ColumnDefinition Width=""*""/>
             </Grid.ColumnDefinitions>
 
-            <Button x:Name=""BtnOtherSource"" Grid.Column=""0"" Height=""28"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
+            <Button x:Name=""BtnOtherSource"" Grid.Column=""0"" Height=""30"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
               <StackPanel Orientation=""Horizontal"">
-                <Path Data=""{DynamicResource IconFolder}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,5,0""/>
+                <Path Data=""{DynamicResource IconFolder}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,6,0""/>
                 <TextBlock Text=""Other Source""/>
               </StackPanel>
             </Button>
 
-            <Button x:Name=""BtnExcelList"" Grid.Column=""2"" Height=""28"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
+            <Button x:Name=""BtnExcelList"" Grid.Column=""2"" Height=""30"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
               <StackPanel Orientation=""Horizontal"">
-                <Path Data=""{DynamicResource IconImport}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,5,0""/>
+                <Path Data=""{DynamicResource IconImport}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,6,0""/>
                 <TextBlock Text=""Import List""/>
               </StackPanel>
             </Button>
 
-            <Button x:Name=""BtnCheckOrders"" Grid.Column=""4"" Height=""28"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
+            <Button x:Name=""BtnCheckOrders"" Grid.Column=""4"" Height=""30"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
               <StackPanel Orientation=""Horizontal"">
-                <Path Data=""{DynamicResource IconOrders}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,5,0""/>
+                <Path Data=""{DynamicResource IconOrders}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,6,0""/>
                 <TextBlock Text=""Check Orders""/>
               </StackPanel>
             </Button>
@@ -310,18 +310,20 @@ namespace LabTools.Views
 
           <ProgressBar x:Name=""ProgressBarMain"" Grid.Row=""3"" Style=""{DynamicResource SleekProgressBarStyle}"" Margin=""0,0,0,6"" Minimum=""0"" Maximum=""100"" Value=""0"" Visibility=""Collapsed""/>
 
-          <ListBox x:Name=""LstFiles"" Grid.Row=""4"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ScrollViewer.HorizontalScrollBarVisibility=""Disabled"">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <CheckBox IsChecked=""{Binding IsChecked, Mode=TwoWay}"" Content=""{Binding FileName}"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5"" Margin=""2,2""/>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+          <Border Grid.Row=""4"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
+            <ListBox x:Name=""LstFiles"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"" ScrollViewer.HorizontalScrollBarVisibility=""Disabled"">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <CheckBox IsChecked=""{Binding IsChecked, Mode=TwoWay}"" Content=""{Binding FileName}"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5"" Margin=""2,2""/>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
 
-          <Grid Grid.Row=""5"" Margin=""0,7,0,0"">
+          <Grid Grid.Row=""5"" Margin=""0,8,0,0"">
             <StackPanel Orientation=""Horizontal"" HorizontalAlignment=""Left"">
-              <Button x:Name=""BtnSelectAll"" Content=""Select All"" Style=""{DynamicResource SecondaryFluentButtonStyle}"" Height=""26"" Padding=""10,0"" Margin=""0,0,6,0""/>
-              <Button x:Name=""BtnUnselectAll"" Content=""Unselect All"" Style=""{DynamicResource SecondaryFluentButtonStyle}"" Height=""26"" Padding=""10,0""/>
+              <Button x:Name=""BtnSelectAll"" Content=""Select All"" Style=""{DynamicResource SecondaryFluentButtonStyle}"" Height=""28"" Padding=""12,0"" Margin=""0,0,6,0""/>
+              <Button x:Name=""BtnUnselectAll"" Content=""Unselect All"" Style=""{DynamicResource SecondaryFluentButtonStyle}"" Height=""28"" Padding=""12,0""/>
             </StackPanel>
             <TextBlock Text=""Drag &amp; drop photos anywhere to queue"" FontSize=""10.5"" Foreground=""{DynamicResource LabTextMutedBrush}"" VerticalAlignment=""Center"" HorizontalAlignment=""Right""/>
           </Grid>
@@ -338,42 +340,42 @@ namespace LabTools.Views
             </StackPanel>
           </Grid>
 
-          <Grid Margin=""0,0,0,8"">
+          <Grid Margin=""0,0,0,9"">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width=""Auto""/>
-              <ColumnDefinition Width=""122""/>
-              <ColumnDefinition Width=""10""/>
+              <ColumnDefinition Width=""138""/>
+              <ColumnDefinition Width=""8""/>
               <ColumnDefinition Width=""Auto""/>
-              <ColumnDefinition Width=""74""/>
-              <ColumnDefinition Width=""10""/>
+              <ColumnDefinition Width=""70""/>
+              <ColumnDefinition Width=""8""/>
               <ColumnDefinition Width=""Auto""/>
               <ColumnDefinition Width=""78""/>
-              <ColumnDefinition Width=""10""/>
+              <ColumnDefinition Width=""8""/>
               <ColumnDefinition Width=""*""/>
             </Grid.ColumnDefinitions>
 
-            <TextBlock Grid.Column=""0"" Text=""Type:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,6,0""/>
-            <ComboBox x:Name=""CmbOrderType"" Grid.Column=""1"" Height=""30"" FontSize=""11.5"" SelectedIndex=""0"">
+            <TextBlock Grid.Column=""0"" Text=""Type:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,5,0""/>
+            <ComboBox x:Name=""CmbOrderType"" Grid.Column=""1"" Height=""34"" FontSize=""12"" Padding=""10,7,8,5"" VerticalContentAlignment=""Center"" SelectedIndex=""0"">
               <ComboBoxItem Content=""Manual Order""/>
               <ComboBoxItem Content=""Package""/>
             </ComboBox>
 
-            <TextBlock Grid.Column=""3"" Text=""Cabin:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,6,0""/>
-            <TextBox x:Name=""TxtPrintCabin"" Grid.Column=""4"" Height=""30"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+            <TextBlock Grid.Column=""3"" Text=""Cabin:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,5,0""/>
+            <TextBox x:Name=""TxtPrintCabin"" Grid.Column=""4"" Height=""34"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
 
-            <TextBlock Grid.Column=""6"" Text=""Qty:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,6,0""/>
+            <TextBlock Grid.Column=""6"" Text=""Qty:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,5,0""/>
             <Grid Grid.Column=""7"">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width=""22""/>
                 <ColumnDefinition Width=""*""/>
                 <ColumnDefinition Width=""22""/>
               </Grid.ColumnDefinitions>
-              <Button x:Name=""BtnQtyMinus"" Grid.Column=""0"" Content=""−"" Height=""30"" Padding=""0"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
-              <TextBox x:Name=""TxtPrintQty"" Grid.Column=""1"" Text=""1"" Height=""30"" TextAlignment=""Center"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Margin=""2,0""/>
-              <Button x:Name=""BtnQtyPlus"" Grid.Column=""2"" Content=""+"" Height=""30"" Padding=""0"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+              <Button x:Name=""BtnQtyMinus"" Grid.Column=""0"" Content=""−"" Height=""34"" Padding=""0"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+              <TextBox x:Name=""TxtPrintQty"" Grid.Column=""1"" Text=""1"" Height=""34"" Padding=""0"" TextAlignment=""Center"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" Style=""{DynamicResource FluentInputTextBoxStyle}"" Margin=""2,0""/>
+              <Button x:Name=""BtnQtyPlus"" Grid.Column=""2"" Content=""+"" Height=""34"" Padding=""0"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
             </Grid>
 
-            <ComboBox x:Name=""CmbMachine"" Grid.Column=""9"" Height=""30"" FontSize=""11.5"">
+            <ComboBox x:Name=""CmbMachine"" Grid.Column=""9"" Height=""34"" FontSize=""12"" Padding=""10,7,8,5"" VerticalContentAlignment=""Center"">
               <ComboBoxItem Content=""Machine A""/>
               <ComboBoxItem Content=""Machine B""/>
               <ComboBoxItem Content=""Machine C""/>
@@ -381,26 +383,26 @@ namespace LabTools.Views
             </ComboBox>
           </Grid>
 
-          <Grid Margin=""0,0,0,9"">
+          <Grid Margin=""0,0,0,10"">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width=""Auto""/>
               <ColumnDefinition Width=""*""/>
               <ColumnDefinition Width=""6""/>
-              <ColumnDefinition Width=""62""/>
+              <ColumnDefinition Width=""Auto""/>
               <ColumnDefinition Width=""6""/>
-              <ColumnDefinition Width=""82""/>
+              <ColumnDefinition Width=""Auto""/>
               <ColumnDefinition Width=""10""/>
               <ColumnDefinition Width=""Auto""/>
             </Grid.ColumnDefinitions>
 
-            <TextBlock Grid.Column=""0"" Text=""Size:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,6,0""/>
-            <ComboBox x:Name=""CmbPrintSize"" Grid.Column=""1"" Height=""30"" IsEditable=""True"" FontSize=""11.5""/>
-            <Button x:Name=""BtnManageSizes"" Grid.Column=""3"" Content=""Sizes"" Height=""30"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
-            <Button x:Name=""BtnManageTemplates"" Grid.Column=""5"" Content=""Templates"" Height=""30"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
-            <CheckBox x:Name=""ChkAuto4W"" Grid.Column=""7"" Content=""+ Auto 4W"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontSize=""11.5"" FontWeight=""SemiBold"" VerticalAlignment=""Center""/>
+            <TextBlock Grid.Column=""0"" Text=""Size:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,5,0""/>
+            <ComboBox x:Name=""CmbPrintSize"" Grid.Column=""1"" Height=""34"" IsEditable=""True"" FontSize=""12"" Padding=""10,0,8,0"" VerticalContentAlignment=""Center""/>
+            <Button x:Name=""BtnManageSizes"" Grid.Column=""3"" Content=""Sizes"" MinWidth=""58"" Height=""34"" Padding=""12,0"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+            <Button x:Name=""BtnManageTemplates"" Grid.Column=""5"" Content=""Templates"" MinWidth=""88"" Height=""34"" Padding=""12,0"" Style=""{DynamicResource SecondaryFluentButtonStyle}""/>
+            <CheckBox x:Name=""ChkAuto4W"" Grid.Column=""7"" Content=""+ Auto 4W"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontSize=""12"" FontWeight=""SemiBold"" Padding=""6,0,0,0"" VerticalContentAlignment=""Center"" VerticalAlignment=""Center""/>
           </Grid>
 
-          <Button x:Name=""BtnPrint"" Height=""36"" Style=""{DynamicResource PrimaryTealButtonStyle}"" ToolTip=""Dispatch Checked Photos To Printer (Ctrl+P)"">
+          <Button x:Name=""BtnPrint"" Height=""38"" Style=""{DynamicResource PrimaryTealButtonStyle}"" ToolTip=""Dispatch Checked Photos To Printer (Ctrl+P)"">
             <StackPanel Orientation=""Horizontal"">
               <Path Data=""{DynamicResource IconPrint}"" Stroke=""White"" StrokeThickness=""1.7"" Width=""15"" Height=""15"" Stretch=""Uniform"" Margin=""0,0,8,0""/>
               <TextBlock Text=""Send Order To Print"" FontSize=""12.5"" FontWeight=""Bold""/>
@@ -414,13 +416,13 @@ namespace LabTools.Views
         <StackPanel>
           <TextBlock Text=""USB TRANSFER &amp; CANVAS ORDER STUDIO"" Style=""{DynamicResource CardHeaderTextStyle}""/>
 
-          <Grid Margin=""0,0,0,9"">
+          <Grid Margin=""0,0,0,10"">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width=""Auto""/>
               <ColumnDefinition Width=""46""/>
               <ColumnDefinition Width=""10""/>
               <ColumnDefinition Width=""Auto""/>
-              <ColumnDefinition Width=""84""/>
+              <ColumnDefinition Width=""82""/>
               <ColumnDefinition Width=""10""/>
               <ColumnDefinition Width=""*""/>
               <ColumnDefinition Width=""8""/>
@@ -428,32 +430,32 @@ namespace LabTools.Views
             </Grid.ColumnDefinitions>
 
             <TextBlock Grid.Column=""0"" Text=""USB:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,6,0""/>
-            <TextBox x:Name=""TxtUsbDrive"" Grid.Column=""1"" Text=""D"" Height=""30"" TextAlignment=""Center"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" CharacterCasing=""Upper"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+            <TextBox x:Name=""TxtUsbDrive"" Grid.Column=""1"" Text=""D"" Height=""34"" Padding=""0"" TextAlignment=""Center"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" CharacterCasing=""Upper"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
 
             <TextBlock Grid.Column=""3"" Text=""Cabin:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,6,0""/>
-            <TextBox x:Name=""TxtUsbCabin"" Grid.Column=""4"" Height=""30"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+            <TextBox x:Name=""TxtUsbCabin"" Grid.Column=""4"" Height=""34"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
 
-            <Button x:Name=""BtnCopyUsb"" Grid.Column=""6"" Height=""30"" Style=""{DynamicResource PrimaryBlueButtonStyle}"">
+            <Button x:Name=""BtnCopyUsb"" Grid.Column=""6"" Height=""34"" Style=""{DynamicResource PrimaryBlueButtonStyle}"">
               <StackPanel Orientation=""Horizontal"">
-                <Path Data=""{DynamicResource IconUsb}"" Stroke=""White"" StrokeThickness=""1.7"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,5,0""/>
+                <Path Data=""{DynamicResource IconUsb}"" Stroke=""White"" StrokeThickness=""1.7"" Width=""13"" Height=""13"" Stretch=""Uniform"" Margin=""0,0,6,0""/>
                 <TextBlock Text=""Copy To USB""/>
               </StackPanel>
             </Button>
 
-            <Button x:Name=""BtnCopyDownloads"" Grid.Column=""8"" Height=""30"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
+            <Button x:Name=""BtnCopyDownloads"" Grid.Column=""8"" Height=""34"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
               <StackPanel Orientation=""Horizontal"">
-                <Path Data=""{DynamicResource IconDownload}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.7"" Width=""12"" Height=""12"" Stretch=""Uniform"" Margin=""0,0,5,0""/>
+                <Path Data=""{DynamicResource IconDownload}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.7"" Width=""13"" Height=""13"" Stretch=""Uniform"" Margin=""0,0,6,0""/>
                 <TextBlock Text=""Copy To DL""/>
               </StackPanel>
             </Button>
           </Grid>
 
-          <Border Height=""1"" Background=""{DynamicResource LabHairlineBrush}"" Margin=""0,0,0,9""/>
+          <Border Height=""1"" Background=""{DynamicResource LabHairlineBrush}"" Margin=""0,0,0,10""/>
 
           <!-- Left-Aligned Inline NEXT CANVAS NO. 001 -->
-          <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"" Margin=""0,0,0,8"">
+          <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"" Margin=""0,0,0,9"">
             <TextBlock Text=""NEXT CANVAS NO."" FontFamily=""{DynamicResource LabFontDisplay}"" FontSize=""11"" FontWeight=""Bold"" Foreground=""{DynamicResource LabTextSecondaryBrush}"" VerticalAlignment=""Center""/>
-            <Border Background=""#1F0F9D8A"" BorderBrush=""#5515B8A2"" BorderThickness=""1"" CornerRadius=""6"" Padding=""9,1.5"" Margin=""10,0,0,0"">
+            <Border Background=""#1F0F9D8A"" BorderBrush=""#5515B8A2"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,2"" Margin=""10,0,0,0"">
               <TextBlock x:Name=""TxtNextCanvasNo"" Text=""001"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""16"" FontWeight=""Bold"" Foreground=""{DynamicResource LabAccentHeaderBrush}""/>
             </Border>
           </StackPanel>
@@ -462,30 +464,30 @@ namespace LabTools.Views
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width=""*""/>
               <ColumnDefinition Width=""10""/>
-              <ColumnDefinition Width=""178""/>
+              <ColumnDefinition Width=""168""/>
             </Grid.ColumnDefinitions>
 
             <Grid Grid.Column=""0"">
               <Grid.RowDefinitions>
                 <RowDefinition Height=""Auto""/>
-                <RowDefinition Height=""7""/>
+                <RowDefinition Height=""8""/>
                 <RowDefinition Height=""Auto""/>
               </Grid.RowDefinitions>
 
               <Grid Grid.Row=""0"">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width=""46""/>
-                  <ColumnDefinition Width=""104""/>
+                  <ColumnDefinition Width=""100""/>
                   <ColumnDefinition Width=""12""/>
                   <ColumnDefinition Width=""38""/>
                   <ColumnDefinition Width=""*""/>
                 </Grid.ColumnDefinitions>
 
                 <TextBlock Grid.Column=""0"" Text=""Cabin:"" Style=""{DynamicResource FieldLabelStyle}""/>
-                <TextBox x:Name=""TxtCanvasCabin"" Grid.Column=""1"" Height=""30"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+                <TextBox x:Name=""TxtCanvasCabin"" Grid.Column=""1"" Height=""34"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
 
                 <TextBlock Grid.Column=""3"" Text=""Size:"" Style=""{DynamicResource FieldLabelStyle}""/>
-                <ComboBox x:Name=""CmbCanvasSize"" Grid.Column=""4"" Height=""30"" FontSize=""11.5"" SelectedIndex=""1"">
+                <ComboBox x:Name=""CmbCanvasSize"" Grid.Column=""4"" Height=""34"" FontSize=""12"" Padding=""10,7,8,5"" VerticalContentAlignment=""Center"" SelectedIndex=""1"">
                   <ComboBoxItem Content=""11x14""/>
                   <ComboBoxItem Content=""16x20""/>
                   <ComboBoxItem Content=""20x24""/>
@@ -500,7 +502,7 @@ namespace LabTools.Views
                   <ColumnDefinition Width=""*""/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column=""0"" Text=""Seller:"" Style=""{DynamicResource FieldLabelStyle}""/>
-                <TextBox x:Name=""TxtSeller"" Grid.Column=""1"" Height=""30"" Tag=""Seller ID / Name (default FREE)"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
+                <TextBox x:Name=""TxtSeller"" Grid.Column=""1"" Height=""34"" Tag=""Seller ID / Name (default FREE)"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
               </Grid>
             </Grid>
 
@@ -518,7 +520,7 @@ namespace LabTools.Views
     <!-- RIGHT COLUMN -->
     <Grid Grid.Column=""2"">
       <Grid.RowDefinitions>
-        <RowDefinition Height=""244""/>
+        <RowDefinition Height=""226""/>
         <RowDefinition Height=""10""/>
         <RowDefinition Height=""Auto""/>
         <RowDefinition Height=""10""/>
@@ -602,16 +604,18 @@ namespace LabTools.Views
             <RowDefinition Height=""*""/>
           </Grid.RowDefinitions>
           <TextBlock x:Name=""TxtCabinOrdersHeader"" Text=""CABIN ORDERS (0)"" Style=""{DynamicResource CardHeaderTextStyle}""/>
-          <ListBox x:Name=""LstCabinOrders"" Grid.Row=""1"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" HorizontalContentAlignment=""Stretch"" ScrollViewer.HorizontalScrollBarVisibility=""Disabled"">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <Grid Margin=""2,3"">
-                  <TextBlock Text=""{Binding DisplayOrderId}"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" HorizontalAlignment=""Left""/>
-                  <TextBlock Text=""{Binding DisplayRightBadge}"" FontSize=""11"" FontWeight=""SemiBold"" Foreground=""{DynamicResource LabAccentHeaderBrush}"" HorizontalAlignment=""Right""/>
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+          <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
+            <ListBox x:Name=""LstCabinOrders"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"" HorizontalContentAlignment=""Stretch"" ScrollViewer.HorizontalScrollBarVisibility=""Disabled"">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Grid Margin=""2,3"">
+                    <TextBlock Text=""{Binding DisplayOrderId}"" FontFamily=""{DynamicResource LabFontMono}"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" HorizontalAlignment=""Left""/>
+                    <TextBlock Text=""{Binding DisplayRightBadge}"" FontSize=""11"" FontWeight=""SemiBold"" Foreground=""{DynamicResource LabAccentHeaderBrush}"" HorizontalAlignment=""Right""/>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
         </Grid>
       </Border>
 
@@ -623,27 +627,29 @@ namespace LabTools.Views
             <RowDefinition Height=""*""/>
           </Grid.RowDefinitions>
           <TextBlock x:Name=""TxtHubCanvasHeader"" Text=""HUBAPP CANVAS ORDERS (0)"" Style=""{DynamicResource CardHeaderTextStyle}""/>
-          <ListBox x:Name=""LstHubCanvasOrders"" Grid.Row=""1"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" HorizontalContentAlignment=""Stretch"" ScrollViewer.HorizontalScrollBarVisibility=""Disabled"">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <Grid Margin=""2,3"">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width=""46""/>
-                    <ColumnDefinition Width=""*""/>
-                    <ColumnDefinition Width=""Auto""/>
-                  </Grid.ColumnDefinitions>
-                  <Border Grid.Column=""0"" Width=""40"" Height=""30"" CornerRadius=""4"" Background=""#FF181A20"" BorderBrush=""#36FFFFFF"" BorderThickness=""1"" ClipToBounds=""True"">
-                    <Image Source=""{Binding Thumbnail}"" Stretch=""UniformToFill""/>
-                  </Border>
-                  <StackPanel Grid.Column=""1"" VerticalAlignment=""Center"" Margin=""6,0"">
-                    <TextBlock Text=""{Binding DisplayTitle}"" FontSize=""11.5"" FontWeight=""Bold"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" TextTrimming=""CharacterEllipsis""/>
-                    <TextBlock Text=""{Binding PhotoName}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""10"" Foreground=""{DynamicResource LabTextSecondaryBrush}"" TextTrimming=""CharacterEllipsis""/>
-                  </StackPanel>
-                  <TextBlock Grid.Column=""2"" Text=""{Binding SellerBadge}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""10.5"" FontWeight=""Bold"" Foreground=""{DynamicResource LabAccentHeaderBrush}"" VerticalAlignment=""Center""/>
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+          <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
+            <ListBox x:Name=""LstHubCanvasOrders"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"" HorizontalContentAlignment=""Stretch"" ScrollViewer.HorizontalScrollBarVisibility=""Disabled"">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Grid Margin=""2,3"">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width=""46""/>
+                      <ColumnDefinition Width=""*""/>
+                      <ColumnDefinition Width=""Auto""/>
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column=""0"" Width=""40"" Height=""30"" CornerRadius=""4"" Background=""#FF181A20"" BorderBrush=""#36FFFFFF"" BorderThickness=""1"" ClipToBounds=""True"">
+                      <Image Source=""{Binding Thumbnail}"" Stretch=""UniformToFill""/>
+                    </Border>
+                    <StackPanel Grid.Column=""1"" VerticalAlignment=""Center"" Margin=""6,0"">
+                      <TextBlock Text=""{Binding DisplayTitle}"" FontSize=""11.5"" FontWeight=""Bold"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" TextTrimming=""CharacterEllipsis""/>
+                      <TextBlock Text=""{Binding PhotoName}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""10"" Foreground=""{DynamicResource LabTextSecondaryBrush}"" TextTrimming=""CharacterEllipsis""/>
+                    </StackPanel>
+                    <TextBlock Grid.Column=""2"" Text=""{Binding SellerBadge}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""10.5"" FontWeight=""Bold"" Foreground=""{DynamicResource LabAccentHeaderBrush}"" VerticalAlignment=""Center""/>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
         </Grid>
       </Border>
     </Grid>
