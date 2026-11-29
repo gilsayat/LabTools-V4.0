@@ -10,14 +10,12 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Xml.Linq;
 
 namespace LabTools
 {
     // Preserved static Program & MainForm helper classes so user's original AppConfig.cs compiles verbatim unchanged
-    public static class Program
+    public static partial class Program
     {
         public static void SafeAppendAllText(string path, string content)
         {
@@ -81,7 +79,7 @@ namespace LabTools
     public static class MainForm
     {
         public const string Publisher = "Gil Sayat";
-        public const string AppTitle = "LabTools v4.0";
+        public const string AppTitle = "LabTools v4.1";
 
         public static readonly string[] DefaultMediaSizes = new string[]
         {
@@ -145,9 +143,8 @@ namespace LabTools
         }
     }
 
-    public class HubCanvasItem : INotifyPropertyChanged
+    public class HubCanvasItem
     {
-        private ImageSource? _thumbnail;
         public string FileName { get; set; } = "";
         public string FullPath { get; set; } = "";
         public string Cabin { get; set; } = "";
@@ -155,23 +152,8 @@ namespace LabTools
         public string PhotoName { get; set; } = "";
         public string Seller { get; set; } = "APP";
 
-        public ImageSource? Thumbnail
-        {
-            get => _thumbnail;
-            set
-            {
-                if (!ReferenceEquals(_thumbnail, value))
-                {
-                    _thumbnail = value;
-                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Thumbnail)));
-                }
-            }
-        }
-
         public string DisplayTitle => $"{(string.IsNullOrWhiteSpace(Cabin) ? "Cabin ?" : "Cabin " + Cabin)} • {CanvasSize}";
         public string SellerBadge => $"[{Seller}]";
-
-        public event PropertyChangedEventHandler? PropertyChanged;
     }
 
     public class HistoryRecord
@@ -819,52 +801,6 @@ namespace LabTools
                 else break;
             }
             return letters == 0 ? -1 : index - 1;
-        }
-
-        public static BitmapImage? LoadBitmapSafe(string fullPath, int decodePixelWidth = 0)
-        {
-            if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath)) return null;
-            try
-            {
-                byte[] bytes = File.ReadAllBytes(fullPath);
-                using var ms = new MemoryStream(bytes);
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                if (decodePixelWidth > 0) bmp.DecodePixelWidth = decodePixelWidth;
-                bmp.StreamSource = ms;
-                bmp.EndInit();
-                bmp.Freeze();
-                return bmp;
-            }
-            catch { return null; }
-        }
-
-        public static void SaveBitmapAsJpeg(BitmapSource source, string destPath, int quality = 95)
-        {
-            string? dir = Path.GetDirectoryName(destPath);
-            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-            var encoder = new JpegBitmapEncoder { QualityLevel = quality };
-            encoder.Frames.Add(BitmapFrame.Create(source));
-            using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            encoder.Save(fs);
-        }
-
-        public static BitmapImage? LoadEmbeddedPortrait()
-        {
-            try
-            {
-                using Stream? s = Assembly.GetExecutingAssembly().GetManifestResourceStream("LabTools.gil_portrait.jpg");
-                if (s == null) return null;
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.StreamSource = s;
-                bmp.EndInit();
-                bmp.Freeze();
-                return bmp;
-            }
-            catch { return null; }
         }
     }
 }

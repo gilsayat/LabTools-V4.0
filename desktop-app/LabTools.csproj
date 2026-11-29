@@ -2,31 +2,33 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
-    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>LabTools-v4.0-Portable</AssemblyName>
+    <AssemblyName>LabTools-v4.1-Portable</AssemblyName>
     <RootNamespace>LabTools</RootNamespace>
-    <StartupObject>LabTools.App</StartupObject>
-    <Product>LabTools v4.0</Product>
+    <StartupObject>LabTools.Program</StartupObject>
+    <Product>LabTools v4.1</Product>
     <Company>Gil Sayat</Company>
     <Authors>Gil Sayat</Authors>
-    <Version>4.0.0</Version>
-    <FileVersion>4.0.0.0</FileVersion>
+    <Version>4.1.0</Version>
+    <FileVersion>4.1.0.0</FileVersion>
     <ApplicationIcon>..\public\labtools_icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>false</SelfContained>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="WPF-UI" Version="3.0.5" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="..\public\gil-portrait.jpg" LogicalName="LabTools.gil_portrait.jpg" />
+    <EmbeddedResource Include="..\dist\**\*" LogicalName="LabTools.wwwroot.%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

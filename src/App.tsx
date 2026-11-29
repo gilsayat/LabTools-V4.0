@@ -59,6 +59,13 @@ import { BorderAdjustModal } from './components/BorderAdjustModal';
 import { HelpModal } from './components/HelpModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  invokeNative,
+  isWebView2Host,
+  onNativeEvent,
+  sendDroppedFiles,
+  sendWindowCommand,
+} from './lib/desktopBridge';
 
 const HISTORY_STORAGE_KEY = 'labtools_v392_history_by_voyage';
 const HUB_CANVAS_STORAGE_KEY = 'labtools_v392_hub_canvas';
@@ -70,11 +77,43 @@ const ORDER_SEARCH_REGEX = /^\d{7,8}$/;
 const CABIN_SEARCH_REGEX = /^\d{4,5}$/;
 const EXACT_PHOTO_REGEX = /^[pP]\d{6,12}$/;
 
-function postDesktopCommand(cmd: 'drag' | 'minimize' | 'close') {
-  const w = window as unknown as {
-    chrome?: { webview?: { postMessage: (msg: string) => void } };
-  };
-  w.chrome?.webview?.postMessage(cmd);
+function toNativePhotoUrl(fullPath: string): string {
+  return `https://labtools.local/local-photo?path=${encodeURIComponent(fullPath)}`;
+}
+
+interface NativeInitResponse {
+  config: AppConfig;
+  nextCanvasNumber: number;
+  hubCanvasOrders: HubCanvasItem[];
+  lastOrderText: string;
+  history: HistoryRecord[];
+}
+
+interface NativeSearchResponse {
+  files: FileItem[];
+  cabin?: string;
+  size?: string;
+  isOrder?: boolean;
+  orderId?: string;
+  statusMessage?: string;
+}
+
+interface NativePrintResponse {
+  orderId: string;
+  ticketPayload: string;
+  ticketFileName: string;
+  message: string;
+  statusMessage: string;
+  history: HistoryRecord[];
+  lastOrderId?: number;
+}
+
+interface NativeCanvasResponse {
+  canvasNumbers: string[];
+  nextCanvasNumber: number;
+  hubCanvasOrders?: HubCanvasItem[];
+  doneFilePath?: string;
+  statusMessage: string;
 }
 
 interface BorderQueueState {
@@ -202,12 +241,114 @@ export default function App() {
   const searchTimerRef = useRef<number | null>(null);
   const copyRafRef = useRef<number | null>(null);
   const progressHideTimerRef = useRef<number | null>(null);
+  const skipNextNativeSaveRef = useRef<boolean>(true);
+  const nativeInitDoneRef = useRef<boolean>(false);
   const isOnline = useOnlineStatus();
+  const isNativeDesktop = isWebView2Host();
 
   // Keep browser tab / standalone PWA window title synced with active voyage
   useEffect(() => {
     document.title = `${APP_TITLE} — ${config.CurrentVoyage}`;
   }, [config.CurrentVoyage]);
+
+  // Hydrate real Windows lab state & subscribe to FileSystemWatcher push events in WebView2 desktop host
+  useEffect(() => {
+    if (!isNativeDesktop) return;
+    let active = true;
+
+    invokeNative<NativeInitResponse>('init')
+      .then((data) => {
+        if (!active || !data) return;
+        skipNextNativeSaveRef.current = true;
+        nativeInitDoneRef.current = true;
+        if (data.config) {
+          setConfig(data.config);
+          if (data.config.UsbDrive) setUsbDrive(data.config.UsbDrive);
+          if (data.config.MediaSizes?.length > 0) {
+            setPrintSize(
+              data.config.MediaSizes.includes('4-Wallets (vert)')
+                ? '4-Wallets (vert)'
+                : data.config.MediaSizes[0]
+            );
+          }
+          setHistoryByVoyage((prev) => ({
+            ...prev,
+            [data.config.CurrentVoyage]: data.history ?? [],
+          }));
+        }
+        if (typeof data.nextCanvasNumber === 'number' && data.nextCanvasNumber > 0) {
+          setNextCanvasNumber(data.nextCanvasNumber);
+        }
+        if (Array.isArray(data.hubCanvasOrders)) {
+          setHubCanvasOrders(data.hubCanvasOrders);
+        }
+        if (typeof data.lastOrderText === 'string' && data.lastOrderText) {
+          setLastOrderText(data.lastOrderText);
+        }
+        setStatusMessage('Ready — Connected to ActiveVoyage.txt & Lab HotFolders.');
+      })
+      .catch(() => {
+        nativeInitDoneRef.current = true;
+      });
+
+    const unsub = onNativeEvent((eventName, payload) => {
+      if (!active) return;
+      const obj = (payload ?? {}) as Record<string, unknown>;
+      if (eventName === 'configChanged' && obj.config) {
+        skipNextNativeSaveRef.current = true;
+        const incoming = obj.config as AppConfig;
+        setConfig(incoming);
+        if (incoming.UsbDrive) setUsbDrive(incoming.UsbDrive);
+        if (Array.isArray(obj.history)) {
+          setHistoryByVoyage((prev) => ({
+            ...prev,
+            [incoming.CurrentVoyage]: obj.history as HistoryRecord[],
+          }));
+        }
+      } else if (eventName === 'downloadOrder' && typeof obj.folderName === 'string') {
+        setLastOrderText(`Order Received: Cabin ${obj.folderName}`);
+        setIsFlashingOrder(true);
+        window.setTimeout(() => setIsFlashingOrder(false), 6000);
+      } else if (eventName === 'hubCanvasUpdated' && Array.isArray(obj.items)) {
+        setHubCanvasOrders(obj.items as HubCanvasItem[]);
+      } else if (
+        eventName === 'nextCanvasUpdated' &&
+        typeof obj.nextCanvasNumber === 'number'
+      ) {
+        setNextCanvasNumber(obj.nextCanvasNumber);
+      } else if (eventName === 'progress') {
+        const pct = typeof obj.percent === 'number' ? obj.percent : 0;
+        const visible = Boolean(obj.visible);
+        setProgress({ visible, percent: pct });
+        if (typeof obj.statusMessage === 'string' && obj.statusMessage) {
+          setStatusMessage(obj.statusMessage);
+        }
+      } else if (eventName === 'filesDropped' && Array.isArray(obj.items)) {
+        const dropped = obj.items as FileItem[];
+        if (dropped.length === 0) return;
+        setFiles((prev) => {
+          const existing = new Set(prev.map((x) => x.FullPath.toLowerCase()));
+          const additions = dropped.filter((n) => !existing.has(n.FullPath.toLowerCase()));
+          const merged = [...prev, ...additions];
+          if (merged.length > 0) {
+            const last = merged[merged.length - 1];
+            setSelectedFileId(last.id);
+            setPreviewUrl(last.PreviewUrl || toNativePhotoUrl(last.FullPath));
+            setPreviewLabel(last.FileName);
+          }
+          setStatusMessage(
+            `Added ${additions.length} image(s) from Windows Explorer. Selected for print.`
+          );
+          return merged;
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isNativeDesktop]);
 
   // Clean up any active animation frames or timers on unmount
   useEffect(() => {
@@ -221,35 +362,61 @@ export default function App() {
   // Persist config, history, hub canvas, next canvas number
   useEffect(() => {
     saveConfig(config);
-  }, [config]);
+    if (isNativeDesktop && nativeInitDoneRef.current) {
+      if (skipNextNativeSaveRef.current) {
+        skipNextNativeSaveRef.current = false;
+      } else {
+        invokeNative('saveConfig', { config, syncAllPcs: false }).catch(() => {});
+      }
+    }
+  }, [config, isNativeDesktop]);
 
   useEffect(() => {
+    if (isNativeDesktop) return;
     try {
       localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historyByVoyage));
     } catch {
       // ignore
     }
-  }, [historyByVoyage]);
+  }, [historyByVoyage, isNativeDesktop]);
 
   useEffect(() => {
+    if (isNativeDesktop) return;
     try {
       localStorage.setItem(HUB_CANVAS_STORAGE_KEY, JSON.stringify(hubCanvasOrders));
     } catch {
       // ignore
     }
-  }, [hubCanvasOrders]);
+  }, [hubCanvasOrders, isNativeDesktop]);
 
   useEffect(() => {
+    if (isNativeDesktop) return;
     try {
       localStorage.setItem(NEXT_CANVAS_STORAGE_KEY, String(nextCanvasNumber));
     } catch {
       // ignore
     }
-  }, [nextCanvasNumber]);
+  }, [nextCanvasNumber, isNativeDesktop]);
 
   // Machine health check animation when machine changes
   useEffect(() => {
     setMachineStatus('checking');
+    if (isNativeDesktop) {
+      let active = true;
+      invokeNative<{ online: boolean }>('checkMachine', {
+        machine: config.SelectedMachine,
+      })
+        .then((res) => {
+          if (active) setMachineStatus(res?.online ? 'online' : 'offline');
+        })
+        .catch(() => {
+          if (active) setMachineStatus('offline');
+        });
+      return () => {
+        active = false;
+      };
+    }
+
     const machinePath =
       config.SelectedMachine === 'Machine A'
         ? config.MachineA
@@ -264,7 +431,14 @@ export default function App() {
     }, 220);
 
     return () => window.clearTimeout(timer);
-  }, [config.SelectedMachine, config.MachineA, config.MachineB, config.MachineC, config.MachineD]);
+  }, [
+    isNativeDesktop,
+    config.SelectedMachine,
+    config.MachineA,
+    config.MachineB,
+    config.MachineC,
+    config.MachineD,
+  ]);
 
   // Combined print size options (MediaSizes + CustomTemplates)
   const allPrintSizeOptions = useMemo(() => {
@@ -328,13 +502,6 @@ export default function App() {
   const resolvePreviewUrlForPath = useCallback(
     (fullPath: string): string | undefined => {
       const fileName = getFileNameFromPath(fullPath).toLowerCase();
-      const catalogMatch = photoCatalog.find(
-        (p) =>
-          p.fullPath.toLowerCase() === fullPath.toLowerCase() ||
-          p.fileName.toLowerCase() === fileName
-      );
-      if (catalogMatch) return catalogMatch.previewUrl;
-
       const queueMatch = files.find(
         (f) =>
           f.FullPath.toLowerCase() === fullPath.toLowerCase() ||
@@ -347,9 +514,20 @@ export default function App() {
           h.FullPath.toLowerCase() === fullPath.toLowerCase() ||
           h.FileName.toLowerCase() === fileName
       );
-      return hubMatch?.PreviewUrl;
+      if (hubMatch?.PreviewUrl) return hubMatch.PreviewUrl;
+
+      if (isNativeDesktop) {
+        return toNativePhotoUrl(fullPath);
+      }
+
+      const catalogMatch = photoCatalog.find(
+        (p) =>
+          p.fullPath.toLowerCase() === fullPath.toLowerCase() ||
+          p.fileName.toLowerCase() === fileName
+      );
+      return catalogMatch?.previewUrl;
     },
-    [photoCatalog, files, hubCanvasOrders]
+    [photoCatalog, files, hubCanvasOrders, isNativeDesktop]
   );
 
   const allocateOrderId = useCallback((): string => {
@@ -463,6 +641,43 @@ export default function App() {
         setIsSearching(false);
         setProgress({ visible: false, percent: 0 });
         setStatusMessage('Ready - Found 0 matching files.');
+        return;
+      }
+
+      if (isNativeDesktop) {
+        setIsSearching(true);
+        setProgress({ visible: true, percent: 25 });
+        setStatusMessage(`Searching for "${query}"...`);
+        invokeNative<NativeSearchResponse>('search', { query })
+          .then((res) => {
+            const matched = (res?.files ?? []).map((f) => ({
+              ...f,
+              PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
+            }));
+            setFiles(matched);
+            if (res?.cabin) setCabinNumber(res.cabin);
+            else if (options?.preserveCabin) setCabinNumber(options.preserveCabin);
+            if (res?.size) setPrintSize(res.size);
+            if (res?.isOrder) setPrintQty(1);
+            if (matched.length > 0) {
+              setSelectedFileId(matched[0].id);
+              setPreviewUrl(matched[0].PreviewUrl || null);
+              setPreviewLabel(matched[0].FileName);
+            }
+            setStatusMessage(
+              res?.statusMessage || `Ready - Found ${matched.length} matching files.`
+            );
+          })
+          .catch((err: Error) => {
+            setStatusMessage(`Search error: ${err.message}`);
+          })
+          .finally(() => {
+            setIsSearching(false);
+            setProgress({ visible: true, percent: 100 });
+            progressHideTimerRef.current = window.setTimeout(() => {
+              setProgress({ visible: false, percent: 0 });
+            }, 180);
+          });
         return;
       }
 
@@ -602,6 +817,7 @@ export default function App() {
       }, 180);
     },
     [
+      isNativeDesktop,
       resetActiveTaskWorkspace,
       searchIndexes,
       photoCatalog,
@@ -713,6 +929,34 @@ export default function App() {
   // IMPORT CSV / CLIPBOARD LIST
   // ========================================================================
   const handleImportRawList = (rawText: string) => {
+    if (isNativeDesktop) {
+      invokeNative<FileItem[]>('importList', { rawText })
+        .then((resolved) => {
+          const items = (resolved ?? []).map((f) => ({
+            ...f,
+            PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
+          }));
+          setFiles(items);
+          if (items.length > 0) {
+            setSelectedFileId(items[0].id);
+            setPreviewUrl(items[0].PreviewUrl || null);
+            setPreviewLabel(items[0].FileName);
+          } else {
+            setPreviewUrl(null);
+          }
+          setStatusMessage(`Imported ${items.length} file(s) successfully.`);
+          showAlert(
+            'Import Complete',
+            `Successfully resolved and imported ${items.length} file reference(s).`,
+            'info'
+          );
+        })
+        .catch((err: Error) => {
+          showAlert('Import Error', err.message, 'error');
+        });
+      return;
+    }
+
     const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
     const targetNames = new Set<string>();
     for (const line of lines) {
@@ -784,6 +1028,36 @@ export default function App() {
     setIsSearching(false);
     setProgress({ visible: false, percent: 0 });
     resetActiveTaskWorkspace();
+
+    if (isNativeDesktop) {
+      setStatusMessage(`Scanning processed orders for Cabin ${targetCabin}...`);
+      invokeNative<CabinOrderInfo[]>('checkOrders', { cabin: targetCabin })
+        .then((matched) => {
+          const list = matched ?? [];
+          setCabinOrders(list);
+          setCabinOrdersTitle(`CABIN ${targetCabin} ORDERS (${list.length})`);
+          setSelectedCabinOrderId(list[0]?.OrderId ?? null);
+          if (list.length > 0) {
+            setCabinNumber(targetCabin);
+            setStatusMessage(
+              `Found ${list.length} order(s) for Cabin ${targetCabin}. Double-click an order to view photos.`
+            );
+          } else {
+            setStatusMessage(
+              `No order tickets found for Cabin ${targetCabin} in current cruise (${config.CurrentVoyage}).`
+            );
+            showAlert(
+              'No Orders Found',
+              `No orders matching Cabin '${targetCabin}' (current cruise ${config.CurrentVoyage}) were found in:\n${config.OrdersFolder}`,
+              'info'
+            );
+          }
+        })
+        .catch((err: Error) => {
+          showAlert('Order Scan Error', err.message, 'error');
+        });
+      return;
+    }
 
     const matched: CabinOrderInfo[] = [];
     const seenIds = new Set<string>();
@@ -912,6 +1186,61 @@ export default function App() {
         selectedMachine,
       } = params;
 
+      if (isNativeDesktop) {
+        setStatusMessage(`Dispatching ${itemsToPrint.length} file(s) to ${selectedMachine}...`);
+        invokeNative<NativePrintResponse>('print', {
+          items: itemsToPrint.map((item) => ({
+            FileName: item.FileName,
+            FullPath: item.FullPath,
+            FlattenedDataUrl:
+              isFlattenedBorder && item.PreviewUrl?.startsWith('data:image/')
+                ? item.PreviewUrl
+                : null,
+          })),
+          printSize: activePrintSize,
+          ticketPrintSize,
+          orderType: activeOrderType,
+          cabinNum,
+          qty,
+          appendAuto4W,
+          isFlattenedBorder,
+          isCustomTemplate,
+          selectedMachine,
+        })
+          .then((res) => {
+            if (Array.isArray(res?.history)) {
+              setHistoryByVoyage((prev) => ({
+                ...prev,
+                [config.CurrentVoyage]: res.history,
+              }));
+            }
+            if (typeof res?.lastOrderId === 'number') {
+              skipNextNativeSaveRef.current = true;
+              setConfig((prev) => ({ ...prev, LastOrderId: res.lastOrderId! }));
+            }
+            setStatusMessage(
+              res?.statusMessage ||
+                `Printed ${itemsToPrint.length} file(s) as Order #${res?.orderId} on ${selectedMachine}.`
+            );
+            showAlert(
+              'Print Job Created',
+              res?.message ||
+                `${itemsToPrint.length} file(s) successfully dispatched to ${selectedMachine} (Order #${res?.orderId}).`,
+              'info',
+              res?.ticketPayload
+                ? {
+                    ticketPreview: res.ticketPayload,
+                    ticketFileName: res.ticketFileName || `${res.orderId}.txt`,
+                  }
+                : undefined
+            );
+          })
+          .catch((err: Error) => {
+            showAlert('Print Error', err.message, 'error');
+          });
+        return;
+      }
+
       const orderId = allocateOrderId();
       const ticketPayload = buildPrintTicket({
         config,
@@ -960,7 +1289,7 @@ export default function App() {
         }
       );
     },
-    [allocateOrderId, config, logHistoryRecord, showAlert]
+    [allocateOrderId, config, isNativeDesktop, logHistoryRecord, showAlert]
   );
 
   const handleExecutePrint = () => {
@@ -1212,12 +1541,51 @@ export default function App() {
       );
       return;
     }
+    if (isNativeDesktop) {
+      if (checkedFiles.length === 0) {
+        showAlert('No Files Selected', 'Please check at least one file to copy.', 'warning');
+        return;
+      }
+      invokeNative<{ statusMessage: string }>('copyToUsb', {
+        items: checkedFiles.map((f) => ({ FileName: f.FileName, FullPath: f.FullPath })),
+        cabin: cabinNumber,
+        usbDrive: drive,
+      })
+        .then((res) => {
+          if (res?.statusMessage) setStatusMessage(res.statusMessage);
+        })
+        .catch((err: Error) => {
+          setProgress({ visible: false, percent: 0 });
+          showAlert('USB Copy Error', err.message, 'error');
+        });
+      return;
+    }
     const cleanCabin = sanitizePathToken(cabinNumber);
     const dest = cleanCabin ? `${drive}:\\${cleanCabin}` : `${drive}:\\`;
     runCopyTransfer(dest, 'USB Drive', false);
   };
 
   const handleCopyToDownloads = () => {
+    if (isNativeDesktop) {
+      if (checkedFiles.length === 0) {
+        showAlert('No Files Selected', 'Please check at least one file to copy.', 'warning');
+        return;
+      }
+      const cleanCabin = sanitizePathToken(cabinNumber);
+      invokeNative<{ statusMessage: string }>('copyToDownloads', {
+        items: checkedFiles.map((f) => ({ FileName: f.FileName, FullPath: f.FullPath })),
+        cabin: cabinNumber,
+      })
+        .then((res) => {
+          if (res?.statusMessage) setStatusMessage(res.statusMessage);
+          if (cleanCabin) triggerOrderMonitorFlash(cleanCabin);
+        })
+        .catch((err: Error) => {
+          setProgress({ visible: false, percent: 0 });
+          showAlert('Downloads Copy Error', err.message, 'error');
+        });
+      return;
+    }
     const cleanCabin = sanitizePathToken(cabinNumber);
     const dest = cleanCabin
       ? `${config.DownloadsFolder}\\${cleanCabin}`
@@ -1234,6 +1602,48 @@ export default function App() {
     sellerCode: string,
     canvasNumbers: string[]
   ) => {
+    if (isNativeDesktop) {
+      invokeNative<NativePrintResponse>('printCanvas8x10', {
+        items,
+        cabin,
+        sellerCode,
+        canvasNumbers,
+        selectedMachine: config.SelectedMachine,
+      })
+        .then((res) => {
+          if (Array.isArray(res?.history)) {
+            setHistoryByVoyage((prev) => ({
+              ...prev,
+              [config.CurrentVoyage]: res.history,
+            }));
+          }
+          if (typeof res?.lastOrderId === 'number') {
+            skipNextNativeSaveRef.current = true;
+            setConfig((prev) => ({ ...prev, LastOrderId: res.lastOrderId! }));
+          }
+          setStatusMessage(
+            res?.statusMessage ||
+              `Dispatched 8x10 canvas copies (Order #${res?.orderId}) to ${config.SelectedMachine}.`
+          );
+          showAlert(
+            '8x10 Canvas Copy Dispatched',
+            res?.message ||
+              `Dispatched ${items.length} 8x10 canvas copy print(s) as Order #${res?.orderId} to ${config.SelectedMachine}.`,
+            'info',
+            res?.ticketPayload
+              ? {
+                  ticketPreview: res.ticketPayload,
+                  ticketFileName: res.ticketFileName || `${res.orderId}.txt`,
+                }
+              : undefined
+          );
+        })
+        .catch((err: Error) => {
+          showAlert('Canvas Print Error', err.message, 'error');
+        });
+      return;
+    }
+
     const orderId = allocateOrderId();
     const canvasHeader = `Canvas NO ${canvasNumbers.join(', ')}`;
     const ticketPayload = buildPrintTicket({
@@ -1296,6 +1706,39 @@ export default function App() {
 
     const cleanSize = sanitizePathToken(canvasSize, '16x20');
     const cleanSeller = sanitizePathToken(seller, 'FREE');
+    const itemsSnapshot = [...checkedFiles];
+
+    if (isNativeDesktop) {
+      invokeNative<NativeCanvasResponse>('postCanvas', {
+        items: itemsSnapshot.map((f) => ({ FileName: f.FileName, FullPath: f.FullPath })),
+        cabin: cleanCabin,
+        size: cleanSize,
+        seller: cleanSeller,
+      })
+        .then((res) => {
+          const generatedNumbers = res?.canvasNumbers ?? [];
+          if (typeof res?.nextCanvasNumber === 'number') {
+            setNextCanvasNumber(res.nextCanvasNumber);
+          }
+          setStatusMessage(
+            res?.statusMessage ||
+              `Posted ${itemsSnapshot.length} canvas order(s) to Printshop.`
+          );
+          showConfirm(
+            'Canvas Order Created',
+            `Successfully generated ${itemsSnapshot.length} Canvas Order(s) (#${generatedNumbers.join(
+              ', #'
+            )} • Cabin ${cleanCabin} • ${cleanSize} • ${cleanSeller}) in Printshop Folder.\n\nDo you want to print the picture(s) posted as an 8x10 print as well?`,
+            () => {
+              dispatchCanvas8x10Copies(itemsSnapshot, cleanCabin, cleanSeller, generatedNumbers);
+            }
+          );
+        })
+        .catch((err: Error) => {
+          showAlert('Canvas Error', err.message, 'error');
+        });
+      return;
+    }
 
     const generatedNumbers: string[] = [];
     let currentNum = nextCanvasNumber;
@@ -1310,7 +1753,6 @@ export default function App() {
       `Posted ${postedCount} canvas order(s) (${generatedNumbers.join(', ')}) to Printshop (${config.PrintshopFolder}).`
     );
 
-    const itemsSnapshot = [...checkedFiles];
     showConfirm(
       'Canvas Order Created',
       `Successfully generated ${postedCount} Canvas Order(s) (#${generatedNumbers.join(
@@ -1349,6 +1791,50 @@ export default function App() {
           return;
         }
 
+        if (isNativeDesktop) {
+          invokeNative<NativeCanvasResponse>('postHubCanvas', {
+            fullPath: item.FullPath,
+            fileName: item.FileName,
+            cabin: cleanCabin,
+            size: cleanSize,
+            photoName: cleanPhoto,
+            seller: cleanSeller,
+          })
+            .then((res) => {
+              const postedNum = res?.canvasNumbers?.[0] || numPrefix;
+              if (typeof res?.nextCanvasNumber === 'number') {
+                setNextCanvasNumber(res.nextCanvasNumber);
+              }
+              if (Array.isArray(res?.hubCanvasOrders)) {
+                setHubCanvasOrders(res.hubCanvasOrders);
+              } else {
+                setHubCanvasOrders((prev) => prev.filter((x) => x.id !== item.id));
+              }
+              setStatusMessage(
+                res?.statusMessage ||
+                  `Posted Canvas No. ${postedNum} and moved original to Done.`
+              );
+              const donePath =
+                res?.doneFilePath || `${config.HubAppCanvasFolder}\\Done\\${item.FileName}`;
+              showConfirm(
+                'Canvas Order Created',
+                `Successfully posted Canvas No. ${postedNum} to Printshop and moved original to Done.\n\nDo you want to print the picture posted as an 8x10 print as well?`,
+                () => {
+                  dispatchCanvas8x10Copies(
+                    [{ FileName: item.FileName, FullPath: donePath }],
+                    cleanCabin,
+                    cleanSeller,
+                    [postedNum]
+                  );
+                }
+              );
+            })
+            .catch((err: Error) => {
+              showAlert('HubApp Canvas Error', err.message, 'error');
+            });
+          return;
+        }
+
         const newFileName = `${numPrefix}_${cleanCabin}_${cleanSize}_${cleanPhoto}_${cleanSeller}.jpg`;
         const doneFilePath = `${config.HubAppCanvasFolder}\\Done\\${item.FileName}`;
 
@@ -1379,6 +1865,33 @@ export default function App() {
   // ========================================================================
   const handleSaveVoyage = (newVoyage: string) => {
     const clean = sanitizePathToken(newVoyage, 'PO101126').toUpperCase();
+    if (isNativeDesktop) {
+      invokeNative<{ config: AppConfig; history: HistoryRecord[] }>('setVoyage', {
+        voyage: clean,
+      })
+        .then((res) => {
+          if (res?.config) {
+            skipNextNativeSaveRef.current = true;
+            setConfig(res.config);
+          } else {
+            setConfig((prev) => ({ ...prev, CurrentVoyage: clean }));
+          }
+          if (Array.isArray(res?.history)) {
+            setHistoryByVoyage((prev) => ({ ...prev, [clean]: res.history }));
+          }
+          setStatusMessage(`Voyage set to ${clean}. Network synced successfully.`);
+          showAlert(
+            'Voyage Updated',
+            `Voyage set to ${clean}. Network synced successfully.`,
+            'info'
+          );
+        })
+        .catch((err: Error) => {
+          showAlert('Voyage Update Error', err.message, 'error');
+        });
+      return;
+    }
+
     setConfig((prev) => ({ ...prev, CurrentVoyage: clean }));
     setStatusMessage(`Voyage set to ${clean}. Network synced successfully.`);
     showAlert(
@@ -1409,6 +1922,41 @@ export default function App() {
   };
 
   const handleInstantReprint = (rec: HistoryRecord) => {
+    if (isNativeDesktop) {
+      invokeNative<NativePrintResponse>('instantReprint', { record: rec })
+        .then((res) => {
+          if (Array.isArray(res?.history)) {
+            setHistoryByVoyage((prev) => ({
+              ...prev,
+              [config.CurrentVoyage]: res.history,
+            }));
+          }
+          if (typeof res?.lastOrderId === 'number') {
+            skipNextNativeSaveRef.current = true;
+            setConfig((prev) => ({ ...prev, LastOrderId: res.lastOrderId! }));
+          }
+          setStatusMessage(
+            res?.statusMessage ||
+              `Instant reprint dispatched as Order #${res?.orderId} on ${rec.Machine}.`
+          );
+          showAlert(
+            'Reprint Sent',
+            res?.message || `Instant reprint successfully dispatched as Order ${res?.orderId}`,
+            'info',
+            res?.ticketPayload
+              ? {
+                  ticketPreview: res.ticketPayload,
+                  ticketFileName: res.ticketFileName || `${res.orderId}.txt`,
+                }
+              : undefined
+          );
+        })
+        .catch((err: Error) => {
+          showAlert('Reprint Error', err.message, 'error');
+        });
+      return;
+    }
+
     const targetFiles = rec.FilesRaw.split(' | ')
       .map((s) => s.trim())
       .filter(Boolean);
@@ -1499,6 +2047,9 @@ export default function App() {
   };
 
   const handleClearVoyageHistory = () => {
+    if (isNativeDesktop) {
+      invokeNative('clearHistory', { voyage: config.CurrentVoyage }).catch(() => {});
+    }
     setHistoryByVoyage((prev) => ({
       ...prev,
       [config.CurrentVoyage]: [],
@@ -1627,13 +2178,61 @@ export default function App() {
     e.preventDefault();
     setIsDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      if (isNativeDesktop && sendDroppedFiles(e.dataTransfer.files)) {
+        return;
+      }
       addUploadedFiles(e.dataTransfer.files);
     }
   };
 
   const activeBorderPhoto = borderQueue ? borderQueue.items[borderQueue.index] : null;
   const isDesktopHost =
-    typeof window !== 'undefined' && window.location.hostname === 'labtools.local';
+    isNativeDesktop ||
+    (typeof window !== 'undefined' && window.location.hostname === 'labtools.local');
+
+  const handleOpenHistory = () => {
+    setHistoryOpen(true);
+    if (isNativeDesktop) {
+      invokeNative<HistoryRecord[]>('getHistory', { voyage: config.CurrentVoyage })
+        .then((records) => {
+          if (Array.isArray(records)) {
+            setHistoryByVoyage((prev) => ({ ...prev, [config.CurrentVoyage]: records }));
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleOtherSourceClick = () => {
+    if (isNativeDesktop) {
+      invokeNative<FileItem[]>('browseFiles')
+        .then((picked) => {
+          if (!Array.isArray(picked) || picked.length === 0) return;
+          const items = picked.map((f) => ({
+            ...f,
+            PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
+          }));
+          setFiles((prev) => {
+            const existing = new Set(prev.map((x) => x.FullPath.toLowerCase()));
+            const additions = items.filter((n) => !existing.has(n.FullPath.toLowerCase()));
+            const merged = [...prev, ...additions];
+            if (merged.length > 0) {
+              const last = merged[merged.length - 1];
+              setSelectedFileId(last.id);
+              setPreviewUrl(last.PreviewUrl || null);
+              setPreviewLabel(last.FileName);
+            }
+            setStatusMessage(
+              `Added ${additions.length} image(s) from local source. Selected for print.`
+            );
+            return merged;
+          });
+        })
+        .catch(() => {});
+      return;
+    }
+    filePickerRef.current?.click();
+  };
 
   return (
     <div
@@ -1676,7 +2275,7 @@ export default function App() {
         <header
           onMouseDown={(e) => {
             if (isDesktopHost && e.button === 0) {
-              postDesktopCommand('drag');
+              sendWindowCommand('drag');
             }
           }}
           className="relative h-[38px] pl-3.5 pr-1 flex items-center justify-between gap-2 select-none border-b shrink-0"
@@ -1714,7 +2313,7 @@ export default function App() {
             >
               <button
                 type="button"
-                onClick={() => postDesktopCommand('minimize')}
+                onClick={() => sendWindowCommand('minimize')}
                 title="Minimize"
                 aria-label="Minimize window"
                 className="w-[40px] h-full flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
@@ -1724,7 +2323,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => postDesktopCommand('close')}
+                onClick={() => sendWindowCommand('close')}
                 title="Close"
                 aria-label="Close window"
                 className="w-[42px] h-full flex items-center justify-center transition-colors hover:bg-[#E81123] hover:text-white cursor-pointer"
@@ -1782,7 +2381,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setHistoryOpen(true)}
+              onClick={handleOpenHistory}
               title="Voyage Order History (Ctrl+H)"
               className="inline-flex items-center gap-1.5 px-3 h-[30px] rounded-[8px] border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               style={{
@@ -1814,10 +2413,24 @@ export default function App() {
         <main className="flex-1 min-h-0 p-2.5 grid grid-cols-1 md:grid-cols-[minmax(0,1.52fr)_minmax(285px,1fr)] gap-2.5">
           {/* LEFT COLUMN */}
           <div className="flex flex-col gap-2.5 min-w-0 min-h-0">
-            {/* CARD 1: SEARCH & PHOTO QUEUE */}
-            <LabCard title="SEARCH & PHOTO QUEUE" palette={palette} className="flex-1 min-h-0">
+            {/* CARD 1: PHOTO AND ORDER ID SEARCH */}
+            <LabCard
+              title="PHOTO AND ORDER ID SEARCH"
+              rightBadge={
+                <span
+                  className="text-[10.5px] font-mono font-bold tabular-nums"
+                  style={{ color: palette.textAccentHeader }}
+                >
+                  {files.length === 0
+                    ? '0 Files Found'
+                    : `${checkedFiles.length} Checked / ${files.length} Found`}
+                </span>
+              }
+              palette={palette}
+              className="flex-1 min-h-0"
+            >
               {/* Row 1: Search Input + Find + Clear All */}
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 mb-1.5 shrink-0">
+              <div className="grid grid-cols-[minmax(0,1fr)_84px_84px] items-center gap-2 mb-1.5 shrink-0">
                 <input
                   ref={searchInputRef}
                   type="text"
@@ -1843,7 +2456,7 @@ export default function App() {
                     }
                   }}
                   placeholder="FileName - OrderID - Cabin No"
-                  className="flex-1 min-w-[140px] h-[32px] px-2.5 rounded-[8px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7]"
+                  className="w-full min-w-0 h-[31px] px-2.5 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7]"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1854,7 +2467,7 @@ export default function App() {
                   type="button"
                   onClick={() => runSearch(searchText)}
                   disabled={isSearching}
-                  className="w-[86px] h-[32px] rounded-[8px] text-[12px] font-semibold text-white cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap inline-flex items-center justify-center gap-1.5 hover:opacity-95"
+                  className="w-full h-[31px] rounded-[7px] text-[12px] font-semibold text-white cursor-pointer disabled:opacity-60 whitespace-nowrap inline-flex items-center justify-center gap-1.5 hover:opacity-95"
                   style={{ backgroundColor: palette.accentBlue }}
                 >
                   <Search size={13} />
@@ -1863,7 +2476,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleClearAll}
-                  className="w-[86px] h-[32px] rounded-[8px] border text-[12px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                  className="w-full h-[31px] rounded-[7px] border text-[12px] font-semibold cursor-pointer whitespace-nowrap hover:opacity-95"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1874,12 +2487,12 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Row 2: 3 Utility Buttons with Crisp Vector Icons */}
-              <div className="grid grid-cols-3 gap-2 mb-2 shrink-0">
+              {/* Row 2: 3 Balanced Utility Tiles */}
+              <div className="grid grid-cols-3 gap-2 mb-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => filePickerRef.current?.click()}
-                  className="h-[30px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate"
+                  onClick={handleOtherSourceClick}
+                  className="h-[30px] rounded-[7px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate hover:opacity-95"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1904,7 +2517,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setImportModalOpen(true)}
-                  className="h-[30px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate"
+                  className="h-[30px] rounded-[7px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate hover:opacity-95"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1918,7 +2531,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleCheckOrderIds}
-                  className="h-[30px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate"
+                  className="h-[30px] rounded-[7px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate hover:opacity-95"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1930,10 +2543,10 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Row 3: Compact 26px File Queue + Right Selection & Counter Sidebar */}
-              <div className="flex-1 min-h-[168px] grid grid-cols-1 sm:grid-cols-[1fr_124px] gap-2.5">
+              {/* Row 3: Compact 26px File Queue + Flush Right Action Tiles */}
+              <div className="flex-1 min-h-[126px] grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_116px] gap-2">
                 <div
-                  className="h-full min-h-[168px] overflow-y-auto rounded-[8px] border lab-scroll select-none p-1"
+                  className="h-full min-h-[126px] overflow-y-auto rounded-[7px] border lab-scroll select-none p-1"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1941,17 +2554,23 @@ export default function App() {
                 >
                   {files.length === 0 ? (
                     <div
-                      className="h-full flex flex-col items-center justify-center text-center px-4 gap-1.5"
+                      className="h-full flex flex-col items-center justify-center text-center px-4 gap-1"
                       style={{ color: palette.textSecondary }}
                     >
-                      <span className="text-[12.5px] font-semibold">
+                      <span className="text-[12px] font-semibold">
                         No photos in queue
                       </span>
                       <span className="text-[11px] leading-snug">
-                        Search Cabin <strong style={{ color: palette.textPrimary }}>7204</strong>,{' '}
-                        <strong style={{ color: palette.textPrimary }}>8112</strong>,{' '}
-                        <strong style={{ color: palette.textPrimary }}>9045</strong>, Order{' '}
-                        <strong style={{ color: palette.textPrimary }}>2206840</strong>, or drag &amp; drop photos here
+                        {isDesktopHost ? (
+                          <>Search a Cabin, Order ID, or Photo Filename, or drag &amp; drop photos here</>
+                        ) : (
+                          <>
+                            Search Cabin <strong style={{ color: palette.textPrimary }}>7204</strong>,{' '}
+                            <strong style={{ color: palette.textPrimary }}>8112</strong>,{' '}
+                            <strong style={{ color: palette.textPrimary }}>9045</strong>, Order{' '}
+                            <strong style={{ color: palette.textPrimary }}>2206840</strong>, or drag &amp; drop photos here
+                          </>
+                        )}
                       </span>
                     </div>
                   ) : (
@@ -1994,14 +2613,14 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Right Sidebar inside Card 1 */}
-                <div className="flex flex-col gap-1.5">
+                {/* Right Sidebar Tiles inside Card 1 */}
+                <div className="flex flex-col gap-1.5 min-h-0">
                   <button
                     type="button"
                     onClick={() =>
                       setFiles((prev) => prev.map((f) => ({ ...f, Checked: true })))
                     }
-                    className="h-[31px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer"
+                    className="h-[30px] rounded-[7px] border text-[11.5px] font-semibold cursor-pointer shrink-0 hover:opacity-95"
                     style={{
                       backgroundColor: palette.secondaryBackground,
                       borderColor: palette.cardBorderColor,
@@ -2015,7 +2634,7 @@ export default function App() {
                     onClick={() =>
                       setFiles((prev) => prev.map((f) => ({ ...f, Checked: false })))
                     }
-                    className="h-[31px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer"
+                    className="h-[30px] rounded-[7px] border text-[11.5px] font-semibold cursor-pointer shrink-0 hover:opacity-95"
                     style={{
                       backgroundColor: palette.secondaryBackground,
                       borderColor: palette.cardBorderColor,
@@ -2026,7 +2645,7 @@ export default function App() {
                   </button>
 
                   <div
-                    className="flex-1 min-h-[76px] mt-0.5 rounded-[8px] border flex flex-col items-center justify-center text-center px-2"
+                    className="flex-1 min-h-[54px] rounded-[7px] border flex flex-col items-center justify-center text-center px-2 py-1"
                     style={{
                       backgroundColor: palette.secondaryBackground,
                       borderColor: palette.cardBorderColor,
@@ -2035,13 +2654,13 @@ export default function App() {
                     {files.length === 0 ? (
                       <>
                         <div
-                          className="text-[18px] font-mono font-bold leading-tight"
+                          className="text-[17px] font-mono font-bold leading-none tabular-nums"
                           style={{ color: palette.textAccentHeader }}
                         >
                           0
                         </div>
                         <div
-                          className="text-[10.5px] font-semibold mt-0.5"
+                          className="text-[10px] font-semibold mt-1 uppercase tracking-[0.04em]"
                           style={{ color: palette.textSecondary }}
                         >
                           Files Found
@@ -2050,38 +2669,38 @@ export default function App() {
                     ) : (
                       <>
                         <div
-                          className="text-[16px] font-mono font-bold leading-tight"
+                          className="text-[15px] font-mono font-bold leading-none tabular-nums"
                           style={{ color: palette.textAccentHeader }}
                         >
                           {checkedFiles.length} / {files.length}
                         </div>
                         <div
-                          className="text-[10.5px] font-semibold mt-0.5"
+                          className="text-[10px] font-semibold mt-1 uppercase tracking-[0.04em]"
                           style={{ color: palette.textSecondary }}
                         >
-                          Checked / Found
+                          Checked
                         </div>
                       </>
                     )}
                     <div
-                      className="text-[9.5px] mt-1.5 opacity-75"
+                      className="text-[9.5px] mt-1 opacity-75 leading-tight"
                       style={{ color: palette.textSecondary }}
                     >
-                      Drag &amp; drop files
+                      Drop photos
                     </div>
                   </div>
                 </div>
               </div>
 
               {/* Real-Time Loading Bar */}
-              <div className="h-[6px] mt-1.5 shrink-0">
+              <div className="h-[4px] mt-1.5 shrink-0">
                 {progress.visible && (
                   <div
                     className="w-full h-full rounded overflow-hidden"
                     style={{ backgroundColor: palette.secondaryBackground }}
                   >
                     <div
-                      className="h-full"
+                      className="h-full transition-[width] duration-100"
                       style={{
                         width: `${progress.percent}%`,
                         backgroundColor: palette.accentBlue,
@@ -2719,7 +3338,13 @@ export default function App() {
         config={config}
         onClose={() => setSettingsOpen(false)}
         onSaveConfig={(updated, syncAllPcs) => {
-          setConfig(updated);
+          if (isNativeDesktop) {
+            skipNextNativeSaveRef.current = true;
+            setConfig(updated);
+            invokeNative('saveConfig', { config: updated, syncAllPcs }).catch(() => {});
+          } else {
+            setConfig(updated);
+          }
           if (syncAllPcs) {
             setStatusMessage('Synced all folder paths across all PCs.');
           }

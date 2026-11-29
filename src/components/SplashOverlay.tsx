@@ -185,7 +185,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
               </div>
             </div>
 
-            {/* Real-time animated spectrum progress bar & v4.0 footer */}
+            {/* Real-time animated spectrum progress bar & v4.1 footer */}
             <div className="w-full mt-5">
               <div className="w-full h-[3px] rounded-full bg-white/10 overflow-hidden">
                 <div
@@ -200,7 +200,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
               <div className="mt-2.5 flex items-center justify-between text-[10px] font-mono tracking-[0.08em] text-slate-400">
                 <span>LOADING WORKFLOW MODULES...</span>
                 <span className="tabular-nums font-semibold text-slate-300">
-                  v4.0
+                  v4.1
                 </span>
               </div>
             </div>

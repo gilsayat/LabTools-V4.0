@@ -1,4 +1,4 @@
-name: Build LabTools v4.0 Portable Windows EXE
+name: Build LabTools v4.1 Portable Windows EXE
 
 on:
   push:
@@ -13,23 +13,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install frontend dependencies & build single-file UI bundle
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:DESKTOP_SINGLEFILE = "1"
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $html = Get-Item "dist/index.html"
+          $kb = [math]::Round($html.Length / 1KB, 1)
+          Write-Host "Built embedded single-file UI: $($html.Name) ($kb KB)"
+
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
-      - name: Publish native single-file portable Windows EXE
+      - name: Publish self-contained single-file portable Windows EXE
         shell: pwsh
         run: |
-          dotnet publish desktop-app/LabTools.csproj -c Release -r win-x64 --no-self-contained -o release-portable
+          dotnet publish desktop-app/LabTools.csproj -c Release -r win-x64 --self-contained true -o release-portable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Get-Item "release-portable/LabTools-v4.0-Portable.exe"
+          $exe = Get-Item "release-portable/LabTools-v4.1-Portable.exe"
           $mb = [math]::Round($exe.Length / 1MB, 2)
-          Write-Host "Built native single-file portable EXE: $($exe.Name) ($mb MB)"
+          Write-Host "Built self-contained single-file portable EXE: $($exe.Name) ($mb MB)"
           Get-ChildItem release-portable
 
       - name: Upload Single-File Portable EXE Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LabTools-v4.0-Portable-Win64
-          path: release-portable/LabTools-v4.0-Portable.exe
+          name: LabTools-v4.1-Portable-Win64
+          path: release-portable/LabTools-v4.1-Portable.exe

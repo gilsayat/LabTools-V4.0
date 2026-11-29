@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { FolderOpen, X } from 'lucide-react';
 import { AppConfig, ThemePalette } from '../types';
 import { APP_TITLE } from '../lib/configEngine';
+import { isWebView2Host, invokeNative } from '../lib/desktopBridge';
 import { CapsuleToggleSwitch } from './LabCard';
 
 interface SettingsModalProps {
@@ -197,22 +198,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* HotFolder Path Rows */}
         <div className="px-5 py-3 overflow-y-auto lab-scroll space-y-2 flex-1">
-          {FOLDER_FIELDS.map(({ key, label }) => (
-            <div key={key} className="grid grid-cols-[155px_1fr] items-center gap-2.5">
-              <label className="text-[12px] font-medium truncate">{label}</label>
-              <input
-                type="text"
-                value={String(draft[key] ?? '')}
-                onChange={(e) => handleFieldChange(key, e.target.value)}
-                className="h-[27px] px-2.5 rounded border text-[12px] font-mono outline-none"
-                style={{
-                  backgroundColor: palette.secondaryBackground,
-                  borderColor: palette.cardBorderColor,
-                  color: palette.textPrimary,
-                }}
-              />
-            </div>
-          ))}
+          {FOLDER_FIELDS.map(({ key, label }) => {
+            const desktopHost = isWebView2Host();
+            return (
+              <div
+                key={key}
+                className={
+                  desktopHost
+                    ? 'grid grid-cols-[155px_1fr_auto] items-center gap-2'
+                    : 'grid grid-cols-[155px_1fr] items-center gap-2.5'
+                }
+              >
+                <label className="text-[12px] font-medium truncate">{label}</label>
+                <input
+                  type="text"
+                  value={String(draft[key] ?? '')}
+                  onChange={(e) => handleFieldChange(key, e.target.value)}
+                  className="h-[27px] px-2.5 rounded border text-[12px] font-mono outline-none min-w-0"
+                  style={{
+                    backgroundColor: palette.secondaryBackground,
+                    borderColor: palette.cardBorderColor,
+                    color: palette.textPrimary,
+                  }}
+                />
+                {desktopHost && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const selected = await invokeNative<string | null>('browseFolder', {
+                          title: label.replace(/:$/, ''),
+                          currentPath: String(draft[key] ?? ''),
+                        });
+                        if (selected) handleFieldChange(key, selected);
+                      } catch {
+                        // user cancelled or unavailable
+                      }
+                    }}
+                    title={`Browse for ${label.replace(/:$/, '')}`}
+                    className="h-[27px] px-2.5 rounded border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 shrink-0"
+                    style={{
+                      backgroundColor: palette.secondaryBackground,
+                      borderColor: palette.cardBorderColor,
+                      color: palette.textPrimary,
+                    }}
+                  >
+                    <FolderOpen size={12} style={{ color: palette.textAccentHeader }} />
+                    <span>Browse</span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         {/* Bottom Actions */}
