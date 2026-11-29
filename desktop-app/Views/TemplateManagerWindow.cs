@@ -131,7 +131,7 @@ namespace LabTools.Views
         </Grid.RowDefinitions>
         <TextBlock Text=""REGISTERED TEMPLATES"" Style=""{DynamicResource CardHeaderTextStyle}""/>
         <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
-          <ListBox x:Name=""LstTemplates"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5""/>
+          <ListBox x:Name=""LstTemplates"" Background=""Transparent"" BorderThickness=""0"" Padding=""3"" ItemContainerStyle=""{DynamicResource CompactListBoxItemStyle}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5""/>
         </Border>
       </Grid>
     </Border>
@@ -153,7 +153,7 @@ namespace LabTools.Views
         </Grid>
 
         <Grid>
-          <CheckBox x:Name=""ChkIsDual"" Content=""Dual-Photo Split Border Template"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontWeight=""SemiBold"" FontSize=""12"" Padding=""6,0,0,0"" VerticalContentAlignment=""Center"" VerticalAlignment=""Center"" HorizontalAlignment=""Left""/>
+          <CheckBox x:Name=""ChkIsDual"" Content=""Dual-Photo Split Border Template"" Style=""{DynamicResource CompactCheckBoxStyle}"" FontWeight=""SemiBold"" HorizontalAlignment=""Left""/>
           <StackPanel Orientation=""Horizontal"" HorizontalAlignment=""Right"">
             <Button x:Name=""BtnAdd"" Content=""Save Template"" Height=""34"" Padding=""14,0"" Style=""{DynamicResource PrimaryTealButtonStyle}"" Margin=""0,0,8,0""/>
             <Button x:Name=""BtnRemove"" Content=""Remove"" Height=""34"" Padding=""14,0"" Style=""{DynamicResource DangerFluentButtonStyle}""/>

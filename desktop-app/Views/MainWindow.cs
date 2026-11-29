@@ -35,6 +35,18 @@ namespace LabTools.Views
 
         private DispatcherTimer? _watcherDebounceTimer;
         private DispatcherTimer? _flashTimer;
+        private DispatcherTimer? _idlePreviewTimer;
+        private readonly Stopwatch _idlePreviewWatch = Stopwatch.StartNew();
+        private static readonly (byte R, byte G, byte B)[] IdleSwatchBaseColors =
+        {
+            (128, 130, 133), // #808285 Gray
+            (0,   166, 206), // #00A6CE Cyan
+            (0,   118, 186), // #0076BA Medium Blue
+            (0,    66, 138), // #00428A Deep Blue
+            (72,  176,  75), // #48B04B Green
+            (244, 173,  51), // #F4AD33 Amber
+            (227,  27, 123), // #E31B7B Magenta
+        };
         private bool _pendingPrintshopRefresh;
         private bool _pendingHubCanvasRefresh;
         private bool _pendingMasterSyncRefresh;
@@ -89,6 +101,7 @@ namespace LabTools.Views
             UpdateNextCanvasNumber();
             CheckMachineHealthAsync();
             CheckLatestDownloadOrder();
+            StartIdlePreviewAnimation();
 
             // Keep caret at end of search bar when Alt-Tabbing back
             Activated += (s, e) =>
@@ -113,6 +126,12 @@ namespace LabTools.Views
                     combo.SelectedItem = item;
                     return;
                 }
+            }
+            if (combo.IsEditable && !string.IsNullOrWhiteSpace(text))
+            {
+                combo.SelectedIndex = -1;
+                combo.Text = text.Trim();
+                return;
             }
             if (combo.Items.Count > 0) combo.SelectedIndex = 0;
         }
@@ -240,7 +259,16 @@ namespace LabTools.Views
         {
             int total = _fileItems.Count;
             int checkedCount = _fileItems.Count(f => f.IsChecked);
-            TxtFilesFound.Text = total == 0 ? "0 Files Found" : $"{checkedCount} Checked / {total} Found";
+            if (total == 0)
+            {
+                TxtFilesCountNum.Text = "0";
+                TxtFilesCountSub.Text = "Files Found";
+            }
+            else
+            {
+                TxtFilesCountNum.Text = $"{checkedCount} / {total}";
+                TxtFilesCountSub.Text = "Checked / Found";
+            }
         }
 
         private void UpdateTitleBarVoyageDisplay()
@@ -269,6 +297,72 @@ namespace LabTools.Views
             UpdateFilesCountBadge();
         }
 
+        private void StartIdlePreviewAnimation()
+        {
+            if (_idlePreviewTimer == null)
+            {
+                _idlePreviewTimer = new DispatcherTimer(DispatcherPriority.Render)
+                {
+                    Interval = TimeSpan.FromMilliseconds(16)
+                };
+                _idlePreviewTimer.Tick += IdlePreviewTimer_Tick;
+            }
+            if (!_idlePreviewTimer.IsEnabled)
+            {
+                _idlePreviewTimer.Start();
+            }
+        }
+
+        private void StopIdlePreviewAnimation()
+        {
+            _idlePreviewTimer?.Stop();
+        }
+
+        private void IdlePreviewTimer_Tick(object? sender, EventArgs e)
+        {
+            if (IdleLogoPanel.Visibility != Visibility.Visible) return;
+
+            double elapsedSec = _idlePreviewWatch.Elapsed.TotalSeconds;
+            double phase = (elapsedSec / 2.1875) % 1.0;
+
+            // 1. Breathing four-corner viewfinder brackets (matches web preview IdleLogoCanvas)
+            double wave = 0.5 - 0.5 * Math.Cos(phase * 2.0 * Math.PI);
+            double inset = 14.0 - wave * 3.0;
+            ViewfinderBrackets.Margin = new Thickness(inset);
+            ViewfinderBrackets.Opacity = (115.0 + wave * 125.0) / 255.0;
+
+            // 2. Animated 7-swatch CMYK/RGB spectrum wave (lift + brightness pulse)
+            if (IdleSwatches != null)
+            {
+                for (int i = 0; i < IdleSwatches.Length && i < IdleSwatchBaseColors.Length; i++)
+                {
+                    double swatchPhase = (phase - i * 0.045 + 1.0) % 1.0;
+                    double d = (swatchPhase - 0.25) / 0.14;
+                    double pulse = Math.Exp(-(d * d));
+
+                    var (br, bg, bb) = IdleSwatchBaseColors[i];
+                    byte r = (byte)Math.Min(255, Math.Round(br * (0.72 + 0.35 * pulse)));
+                    byte g = (byte)Math.Min(255, Math.Round(bg * (0.72 + 0.35 * pulse)));
+                    byte b = (byte)Math.Min(255, Math.Round(bb * (0.72 + 0.35 * pulse)));
+
+                    var swatch = IdleSwatches[i];
+                    if (swatch.Background is SolidColorBrush scb && !scb.IsFrozen)
+                    {
+                        scb.Color = Color.FromRgb(r, g, b);
+                    }
+                    else
+                    {
+                        swatch.Background = new SolidColorBrush(Color.FromRgb(r, g, b));
+                    }
+
+                    if (swatch.RenderTransform is TranslateTransform tt)
+                    {
+                        tt.Y = -pulse * 3.2;
+                    }
+                }
+            }
+        }
+
         private void ResetPhotoPreview()
         {
             _currentPreviewPath = null;
@@ -276,6 +370,7 @@ namespace LabTools.Views
             ImgMainPreview.Visibility = Visibility.Collapsed;
             IdleLogoPanel.Visibility = Visibility.Visible;
             TxtPreviewFileName.Text = "Idle Viewfinder";
+            StartIdlePreviewAnimation();
         }
 
         private void PreviewPhotoPath(string fullPath)
@@ -292,6 +387,7 @@ namespace LabTools.Views
                 ImgMainPreview.Source = bmp;
                 ImgMainPreview.Visibility = Visibility.Visible;
                 IdleLogoPanel.Visibility = Visibility.Collapsed;
+                StopIdlePreviewAnimation();
                 TxtPreviewFileName.Text = Path.GetFileName(fullPath);
             }
             else
@@ -2124,7 +2220,12 @@ namespace LabTools.Views
 
         private void BtnSettings_Click(object sender, RoutedEventArgs e)
         {
-            var win = new SettingsWindow(_config) { Owner = this };
+            var win = new SettingsWindow(_config, () =>
+            {
+                LoadMediaSizes();
+                LoadCustomTemplates();
+            })
+            { Owner = this };
             if (win.ShowDialog() == true)
             {
                 SetupAllWatchers();
@@ -2139,22 +2240,6 @@ namespace LabTools.Views
             }
         }
 
-        private void BtnManageSizes_Click(object sender, RoutedEventArgs e)
-        {
-            var win = new MediaSizeManagerWindow(_config) { Owner = this };
-            win.ShowDialog();
-            LoadMediaSizes();
-            LoadCustomTemplates();
-        }
-
-        private void BtnManageTemplates_Click(object sender, RoutedEventArgs e)
-        {
-            var win = new TemplateManagerWindow(_config) { Owner = this };
-            win.ShowDialog();
-            LoadMediaSizes();
-            LoadCustomTemplates();
-        }
-
         private void MainWindow_Closed(object? sender, EventArgs e)
         {
             _searchCts?.Cancel();
@@ -2166,6 +2251,7 @@ namespace LabTools.Views
             _ordersIndexWatcher?.Dispose();
             _watcherDebounceTimer?.Stop();
             _flashTimer?.Stop();
+            _idlePreviewTimer?.Stop();
         }
     }
 }

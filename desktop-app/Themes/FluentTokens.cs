@@ -451,7 +451,7 @@ namespace LabTools.Themes
     </Setter>
   </Style>
 
-  <!-- MODERN TEXTBOX INPUT STYLE -->
+  <!-- MODERN TEXTBOX INPUT STYLE (Crisp Medium Weight + Soft Gray Placeholder) -->
   <Style x:Key=""FluentInputTextBoxStyle"" TargetType=""TextBox"">
     <Setter Property=""Background"" Value=""{DynamicResource LabInputBgBrush}""/>
     <Setter Property=""Foreground"" Value=""{DynamicResource LabTextPrimaryBrush}""/>
@@ -459,7 +459,8 @@ namespace LabTools.Themes
     <Setter Property=""BorderBrush"" Value=""{DynamicResource LabInputBorderBrush}""/>
     <Setter Property=""BorderThickness"" Value=""1""/>
     <Setter Property=""FontFamily"" Value=""{DynamicResource LabFontBody}""/>
-    <Setter Property=""FontSize"" Value=""12""/>
+    <Setter Property=""FontSize"" Value=""12.5""/>
+    <Setter Property=""FontWeight"" Value=""Medium""/>
     <Setter Property=""Padding"" Value=""8,0""/>
     <Setter Property=""VerticalContentAlignment"" Value=""Center""/>
     <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
@@ -482,7 +483,8 @@ namespace LabTools.Themes
                          Text=""{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}""
                          Foreground=""{DynamicResource LabTextMutedBrush}""
                          FontFamily=""{TemplateBinding FontFamily}""
-                         FontSize=""{TemplateBinding FontSize}""
+                         FontSize=""12""
+                         FontWeight=""Normal""
                          Margin=""10,0,8,0""
                          VerticalAlignment=""Center""
                          IsHitTestVisible=""False""
@@ -495,6 +497,143 @@ namespace LabTools.Themes
             </Trigger>
             <Trigger Property=""IsKeyboardFocused"" Value=""True"">
               <Setter TargetName=""Bd"" Property=""BorderBrush"" Value=""#1884F7""/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- CRISP COMPACT CHECKBOX (15x15 Blue Check + Inherits Row Foreground) -->
+  <Style x:Key=""CompactCheckBoxStyle"" TargetType=""CheckBox"">
+    <Setter Property=""Foreground"" Value=""{DynamicResource LabTextPrimaryBrush}""/>
+    <Setter Property=""FontFamily"" Value=""{DynamicResource LabFontBody}""/>
+    <Setter Property=""FontSize"" Value=""12""/>
+    <Setter Property=""FontWeight"" Value=""Medium""/>
+    <Setter Property=""MinHeight"" Value=""0""/>
+    <Setter Property=""MinWidth"" Value=""0""/>
+    <Setter Property=""Padding"" Value=""0""/>
+    <Setter Property=""VerticalAlignment"" Value=""Center""/>
+    <Setter Property=""HorizontalAlignment"" Value=""Left""/>
+    <Setter Property=""Cursor"" Value=""Hand""/>
+    <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
+    <Setter Property=""Template"">
+      <Setter.Value>
+        <ControlTemplate TargetType=""CheckBox"">
+          <Grid Background=""Transparent"" SnapsToDevicePixels=""True"">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width=""Auto""/>
+              <ColumnDefinition Width=""*""/>
+            </Grid.ColumnDefinitions>
+            <Border x:Name=""CheckBoxBorder""
+                    Grid.Column=""0""
+                    Width=""15""
+                    Height=""15""
+                    CornerRadius=""4""
+                    Background=""{DynamicResource LabInputBgBrush}""
+                    BorderBrush=""{DynamicResource LabInputBorderBrush}""
+                    BorderThickness=""1.3""
+                    VerticalAlignment=""Center"">
+              <Path x:Name=""CheckMark""
+                    Data=""M2.5,6.8 L5.6,9.8 L11.2,3.4""
+                    Stroke=""White""
+                    StrokeThickness=""1.9""
+                    StrokeStartLineCap=""Round""
+                    StrokeEndLineCap=""Round""
+                    StrokeLineJoin=""Round""
+                    Visibility=""Collapsed""
+                    HorizontalAlignment=""Center""
+                    VerticalAlignment=""Center""/>
+            </Border>
+            <ContentPresenter Grid.Column=""1""
+                              Margin=""7,0,0,0""
+                              VerticalAlignment=""Center""
+                              HorizontalAlignment=""Left""
+                              RecognizesAccessKey=""True""/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property=""IsChecked"" Value=""True"">
+              <Setter TargetName=""CheckBoxBorder"" Property=""Background"" Value=""#1884F7""/>
+              <Setter TargetName=""CheckBoxBorder"" Property=""BorderBrush"" Value=""#1884F7""/>
+              <Setter TargetName=""CheckMark"" Property=""Visibility"" Value=""Visible""/>
+            </Trigger>
+            <Trigger Property=""IsMouseOver"" Value=""True"">
+              <Setter TargetName=""CheckBoxBorder"" Property=""BorderBrush"" Value=""#38BDF8""/>
+            </Trigger>
+            <Trigger Property=""IsEnabled"" Value=""False"">
+              <Setter Property=""Opacity"" Value=""0.5""/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- COMPACT 26px HIGH-CONTRAST LISTBOX ITEM (White-on-Blue Selection in Light & Dark) -->
+  <Style x:Key=""CompactListBoxItemStyle"" TargetType=""ListBoxItem"">
+    <Setter Property=""Height"" Value=""26""/>
+    <Setter Property=""MinHeight"" Value=""26""/>
+    <Setter Property=""Padding"" Value=""6,0""/>
+    <Setter Property=""Margin"" Value=""2,1""/>
+    <Setter Property=""Foreground"" Value=""{DynamicResource LabTextPrimaryBrush}""/>
+    <Setter Property=""HorizontalContentAlignment"" Value=""Stretch""/>
+    <Setter Property=""VerticalContentAlignment"" Value=""Center""/>
+    <Setter Property=""Cursor"" Value=""Hand""/>
+    <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
+    <Setter Property=""Template"">
+      <Setter.Value>
+        <ControlTemplate TargetType=""ListBoxItem"">
+          <Border x:Name=""Bd""
+                  Background=""Transparent""
+                  CornerRadius=""5""
+                  Padding=""{TemplateBinding Padding}""
+                  SnapsToDevicePixels=""True"">
+            <ContentPresenter HorizontalAlignment=""{TemplateBinding HorizontalContentAlignment}""
+                              VerticalAlignment=""{TemplateBinding VerticalContentAlignment}""/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property=""IsMouseOver"" Value=""True"">
+              <Setter TargetName=""Bd"" Property=""Background"" Value=""#241884F7""/>
+            </Trigger>
+            <Trigger Property=""IsSelected"" Value=""True"">
+              <Setter TargetName=""Bd"" Property=""Background"" Value=""#1884F7""/>
+              <Setter Property=""Foreground"" Value=""White""/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- COMPACT 44px THUMBNAIL LISTBOX ITEM FOR HUBAPP CANVAS ORDERS -->
+  <Style x:Key=""HubCanvasListBoxItemStyle"" TargetType=""ListBoxItem"">
+    <Setter Property=""Height"" Value=""44""/>
+    <Setter Property=""MinHeight"" Value=""44""/>
+    <Setter Property=""Padding"" Value=""6,3""/>
+    <Setter Property=""Margin"" Value=""2,2""/>
+    <Setter Property=""Foreground"" Value=""{DynamicResource LabTextPrimaryBrush}""/>
+    <Setter Property=""HorizontalContentAlignment"" Value=""Stretch""/>
+    <Setter Property=""VerticalContentAlignment"" Value=""Center""/>
+    <Setter Property=""Cursor"" Value=""Hand""/>
+    <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
+    <Setter Property=""Template"">
+      <Setter.Value>
+        <ControlTemplate TargetType=""ListBoxItem"">
+          <Border x:Name=""Bd""
+                  Background=""Transparent""
+                  CornerRadius=""6""
+                  Padding=""{TemplateBinding Padding}""
+                  SnapsToDevicePixels=""True"">
+            <ContentPresenter HorizontalAlignment=""{TemplateBinding HorizontalContentAlignment}""
+                              VerticalAlignment=""{TemplateBinding VerticalContentAlignment}""/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property=""IsMouseOver"" Value=""True"">
+              <Setter TargetName=""Bd"" Property=""Background"" Value=""#241884F7""/>
+            </Trigger>
+            <Trigger Property=""IsSelected"" Value=""True"">
+              <Setter TargetName=""Bd"" Property=""Background"" Value=""#1884F7""/>
+              <Setter Property=""Foreground"" Value=""White""/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -569,7 +708,7 @@ namespace LabTools.Themes
   <Style x:Key=""SleekProgressBarStyle"" TargetType=""ProgressBar"">
     <Setter Property=""Height"" Value=""6""/>
     <Setter Property=""Foreground"" Value=""#1884F7""/>
-    <Setter Property=""Background"" Value=""#26FFFFFF""/>
+    <Setter Property=""Background"" Value=""#26808A9B""/>
     <Setter Property=""SnapsToDevicePixels"" Value=""True""/>
     <Setter Property=""Template"">
       <Setter.Value>

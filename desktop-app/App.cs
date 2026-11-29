@@ -122,35 +122,35 @@ namespace LabTools
                 SetBrush(res, "LabInputBorderBrush", "#3AFFFFFF");
                 SetBrush(res, "LabSecondaryBtnBrush", "#343842");
                 SetBrush(res, "LabSecondaryBtnBorderBrush", "#4C5261");
-                SetBrush(res, "LabTextPrimaryBrush", "#F4F6FA");
-                SetBrush(res, "LabTextSecondaryBrush", "#A6AEBC");
-                SetBrush(res, "LabTextMutedBrush", "#7B8394");
+                SetBrush(res, "LabTextPrimaryBrush", "#F3F6FA");
+                SetBrush(res, "LabTextSecondaryBrush", "#AEB6C4");
+                SetBrush(res, "LabTextMutedBrush", "#7D8798");
                 SetBrush(res, "LabAccentHeaderBrush", "#73DAFF");
-                SetBrush(res, "LabStatusGreenBrush", "#3DD67B");
+                SetBrush(res, "LabStatusGreenBrush", "#36E08A");
                 SetBrush(res, "LabStatusRedBrush", "#F25F5C");
                 SetBrush(res, "LabStatusBarBrush", "#DC16181D");
-                SetBrush(res, "LabPreviewBgBrush", "#FF111318");
+                SetBrush(res, "LabPreviewBgBrush", "#FF121316");
                 SetBrush(res, "LabSummaryBgBrush", "#D421242B");
             }
             else
             {
                 SetBrush(res, "LabCanvasBrush", "#CCF2F4F8");
                 SetBrush(res, "LabTitleBarBrush", "#E4E8ECF4");
-                SetBrush(res, "LabCardBrush", "#F5FFFFFF");
+                SetBrush(res, "LabCardBrush", "#F7FFFFFF");
                 SetBrush(res, "LabCardBorderBrush", "#CFD8E4");
                 SetBrush(res, "LabHairlineBrush", "#D8E0EC");
-                SetBrush(res, "LabInputBgBrush", "#FFF3F6FB");
-                SetBrush(res, "LabInputBorderBrush", "#BFCAD9");
+                SetBrush(res, "LabInputBgBrush", "#FFF5F7FB");
+                SetBrush(res, "LabInputBorderBrush", "#B8C5D6");
                 SetBrush(res, "LabSecondaryBtnBrush", "#EDF0F5");
                 SetBrush(res, "LabSecondaryBtnBorderBrush", "#CFD6E2");
-                SetBrush(res, "LabTextPrimaryBrush", "#181B22");
-                SetBrush(res, "LabTextSecondaryBrush", "#576070");
-                SetBrush(res, "LabTextMutedBrush", "#7C8698");
+                SetBrush(res, "LabTextPrimaryBrush", "#111620");
+                SetBrush(res, "LabTextSecondaryBrush", "#4B5565");
+                SetBrush(res, "LabTextMutedBrush", "#8490A2");
                 SetBrush(res, "LabAccentHeaderBrush", "#006CA3");
-                SetBrush(res, "LabStatusGreenBrush", "#168A45");
+                SetBrush(res, "LabStatusGreenBrush", "#0D8A4B");
                 SetBrush(res, "LabStatusRedBrush", "#CC2E2E");
                 SetBrush(res, "LabStatusBarBrush", "#E8EAEEF5");
-                SetBrush(res, "LabPreviewBgBrush", "#FF14161B");
+                SetBrush(res, "LabPreviewBgBrush", "#FF121316");
                 SetBrush(res, "LabSummaryBgBrush", "#FFEAEFF6");
             }
         }

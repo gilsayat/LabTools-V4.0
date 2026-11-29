@@ -25,7 +25,7 @@ export const ORDER_TYPES: string[] = [
   'Onboard PKG',
 ];
 
-export const CANVAS_SIZES: string[] = ['16x20', '20x30', '11x14', '8x10'];
+export const CANVAS_SIZES: string[] = ['16x20', '20x30'];
 
 export const DEFAULT_CONFIG: AppConfig = {
   MasterSyncFolder: 'Z:\\PhotoLab\\EHM\\GIL',
@@ -199,22 +199,22 @@ export function getEffectiveRule(config: AppConfig, sizeName: string): MediaSize
 export function getThemePalette(isDark: boolean): ThemePalette {
   return {
     isDark,
-    darkBackground: isDark ? '#26282C' : '#F0F2F6',
-    panelBackground: isDark ? '#32343A' : '#FFFFFF',
-    secondaryBackground: isDark ? '#3E4148' : '#E8EAF0',
-    secondaryHover: isDark ? '#4A4E56' : '#DADEE6',
-    cardBorderColor: isDark ? '#52565E' : '#CED2DA',
-    winBarBg: isDark ? '#1C1E22' : '#E0E2E8',
-    navBarBg: isDark ? '#212327' : '#F8F9FC',
+    darkBackground: isDark ? '#1D1F24' : '#F2F4F8',
+    panelBackground: isDark ? '#282B32' : '#FFFFFF',
+    secondaryBackground: isDark ? '#1E2026' : '#F5F7FB',
+    secondaryHover: isDark ? '#343842' : '#E6EBF3',
+    cardBorderColor: isDark ? '#3D424D' : '#C8D3E1',
+    winBarBg: isDark ? '#181A20' : '#E4E8F0',
+    navBarBg: isDark ? '#1F2228' : '#F7F9FC',
     accentBlue: '#1884F7',
-    accentBlueHover: '#2E94FF',
-    accentTeal: '#109888',
-    accentTealHover: '#16AC9A',
-    textPrimary: isDark ? '#F5F6F8' : '#1C1E22',
-    textSecondary: isDark ? '#ACB0B8' : '#6C7078',
-    textAccentHeader: isDark ? '#73DAFF' : '#0070A8',
-    canvasHeaderText: isDark ? '#69E4DA' : '#0C7A6E',
-    statusGreen: isDark ? '#44DC6C' : '#18963A',
+    accentBlueHover: '#2E96FF',
+    accentTeal: '#0F9D8A',
+    accentTealHover: '#15B8A2',
+    textPrimary: isDark ? '#F3F6FA' : '#111620',
+    textSecondary: isDark ? '#AEB6C4' : '#535D6E',
+    textAccentHeader: isDark ? '#73DAFF' : '#006CA3',
+    canvasHeaderText: isDark ? '#73DAFF' : '#006CA3',
+    statusGreen: isDark ? '#36E08A' : '#0D8A4B',
     dangerRed: '#D73A49',
   };
 }

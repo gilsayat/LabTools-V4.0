@@ -3,10 +3,11 @@ import {
   FolderDown,
   HelpCircle,
   History,
+  Image as ImageIcon,
   Keyboard,
   Printer,
+  RefreshCw,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { ThemePalette } from '../types';
@@ -24,58 +25,66 @@ const GUIDE_SECTIONS: {
   points: string[];
 }[] = [
   {
-    title: '1. Search & Photo Queue',
+    title: '1. First-Time & New Voyage Setup',
+    icon: <RefreshCw size={14} />,
+    points: [
+      'Open Settings / Folders to confirm your Master Sync Folder (ActiveVoyage.txt), production folders, and Machine A–D hotfolders.',
+      'Click Sync All Folders to publish shared network paths across all office PCs (v3.92 & v4.0 compatible) without overwriting each workstation’s local Machine, USB Drive, HybridShip, or Theme.',
+      'Update the active Cruise/Voyage code at the start of a cruise inside Voyage Order History (Ctrl+H) — every synced workstation updates automatically.',
+    ],
+  },
+  {
+    title: '2. Searching & Queuing Photos',
     icon: <Search size={14} />,
     points: [
-      'Type a 4–5 digit Cabin (e.g. 7204), 7–8 digit Order ID (e.g. 2206840), or comma/space-separated photo filenames and press Enter or Find.',
-      'Typing long photo lists automatically slides older text left so the active end stays visible—even after Alt-Tabbing back from another window.',
-      'Every Find or Check Order IDs lookup automatically clears photos, cabin, seller, and previous orders from the last guest before loading the new task.',
-      'Use Select Other Source, Drag & Drop, or Import CSV / Clipboard to add external files directly into the print queue.',
+      'Type a Cabin No. (e.g. 1234), 7–8 digit Order ID, or space/comma-separated photo filenames and press Enter or click Find.',
+      'Use Other Source to queue files from external folders, Import List to batch-import TXT/CSV/clipboard lists, or Check Orders to view all orders for a cabin.',
+      'Drag and drop photos or folders directly onto LabTools, then use Select All / Unselect All and click any photo to inspect it in Live Preview.',
     ],
   },
   {
-    title: '2. Check Order IDs & Cabin Orders',
-    icon: <Sparkles size={14} />,
-    points: [
-      'Enter a cabin number in the search bar (or Cabin field) and click Check Order IDs to list every order for that cabin in the current voyage.',
-      'Double-click any order in CABIN ORDERS to open the Order Photo Viewer, preview thumbnails, and import selected photos straight into the queue.',
-    ],
-  },
-  {
-    title: '3. Print Dispatch & Custom Borders',
+    title: '3. Print Dispatch, Auto 4W & Borders',
     icon: <Printer size={14} />,
     points: [
-      'Check the photos you want, verify Machine (A–D), Cabin, Qty, Auto 4W, Print Size, and Order Type, then click PRINT (or press Ctrl+P).',
-      'Duplicate Print Guard automatically warns you if the same Cabin + Print Size + Photo was already printed during the current voyage.',
-      'Selecting Porthole, Mini Porthole, or a Custom Border opens the interactive Border Adjuster to zoom, pan, and flatten before dispatch.',
+      'Select Machine (A–D) and confirm the green ● Online (Ready) indicator, enter Cabin, adjust Qty (− / +), and check Auto 4W to auto-include a 4-Wallets sheet.',
+      'Choose a Size and Type (Manual Order, Package, Pre-Paid PKG, Onboard PKG) — both Size and Type support manual typing for custom requests — then click PRINT (Ctrl+P).',
+      'Duplicate Print Guard automatically warns if the same Cabin + Size + Photo was already printed this voyage. Manage Media Sizes and Border PNG Templates inside Settings / Folders.',
     ],
   },
   {
-    title: '4. USB Transfer, Canvas & HubApp',
+    title: '4. USB Transfer & Copy To DL',
     icon: <FolderDown size={14} />,
     points: [
-      'Copy To USB copies checked photos plus Copyright Release.jpg to the chosen drive letter with a live 1–100% progress bar and status percentage.',
-      'Copy To DL sends checked photos to Downloads and triggers the Digital Order Monitor alert.',
-      'Watch NEXT CANVAS NO. above the Canvas inputs, enter Cabin, Size, and Seller, and click Post Canvas Order—or double-click incoming HUBAPP CANVAS ORDERS.',
+      'Enter the target USB drive letter (e.g. D) and Cabin No., then click Copy To USB to copy checked photos plus Copyright Release.jpg with live progress tracking.',
+      'Click Copy To DL to copy checked photos directly to the Cabin Downloads hotfolder and trigger the Live Folder Monitor alert.',
     ],
   },
   {
-    title: '5. Voyage History & Sync Settings',
+    title: '5. Canvas Studio & HubApp Orders',
+    icon: <ImageIcon size={14} />,
+    points: [
+      'NEXT CANVAS NO. automatically tracks and increments sequential canvas numbers across synced PCs.',
+      'Check the photo(s), verify Cabin, pick 16x20 or 20x30 (or manually type a custom canvas size), enter Seller ID / Name (default FREE), and click Post Canvas Order.',
+      'Double-click any incoming order in HUBAPP CANVAS ORDERS to auto-load Cabin, Size, Seller, and Photo for one-click posting.',
+    ],
+  },
+  {
+    title: '6. Live Monitors & Voyage History',
     icon: <History size={14} />,
     points: [
-      'Open Voyage Order History (Ctrl+H) to switch the active Cruise/Voyage code, view shift print totals per machine, export .XLS reports, or run an Instant Reprint.',
-      'Double-click any order row in Voyage Order History to preview thumbnails and import selected photos straight into your print queue.',
-      'Open Settings / Folders to manage HotFolders, network auto-Sync across lab PCs, Media Size rules, and Custom Borders.',
+      'Watch LIVE FOLDER MONITOR for bold real-time incoming cabin order alerts. Double-click Live Preview to inspect a photo full-size.',
+      'Double-click any row in CABIN ORDERS or Voyage Order History (Ctrl+H) to preview thumbnails, import selected photos into your queue, or run an Instant Reprint.',
+      'Toggle HybridShip Mode in Settings / Folders on HybridShip voyages to automatically mirror printed photos to Cabin Downloads.',
     ],
   },
 ];
 
 const SHORTCUTS: { keys: string; action: string }[] = [
-  { keys: 'Ctrl + F', action: 'Focus search bar' },
-  { keys: 'Enter', action: 'Run search' },
+  { keys: 'Ctrl + F', action: 'Focus search box' },
+  { keys: 'Enter', action: 'Run search immediately' },
   { keys: 'Ctrl + P', action: 'Dispatch PRINT job' },
   { keys: 'Ctrl + H', action: 'Open Voyage Order History' },
-  { keys: 'F1', action: 'Open this Help guide' },
+  { keys: 'F1', action: 'Open this Operator Guide' },
   { keys: 'Esc', action: 'Close active dialog' },
 ];
 
@@ -85,7 +94,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
       <div
-        className="w-full max-w-[740px] rounded-[12px] border shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        className="w-full max-w-[780px] rounded-[12px] border shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
         style={{
           backgroundColor: palette.darkBackground,
           borderColor: palette.cardBorderColor,
@@ -103,7 +112,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
           <div className="flex items-center gap-2">
             <HelpCircle size={15} style={{ color: palette.textAccentHeader }} />
             <h3 className="text-[13.5px] font-bold">
-              {APP_TITLE} — Operator Quick-Start &amp; Help Guide
+              {APP_TITLE} — Operator Guide &amp; Quick Reference
             </h3>
           </div>
           <button
@@ -122,22 +131,22 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
             style={{ color: palette.textSecondary }}
           >
             Welcome to <strong style={{ color: palette.textPrimary }}>{APP_TITLE}</strong>.
-            Use this quick reference to search cabins and orders, dispatch prints and custom
-            borders, copy digital orders to USB, and manage canvas orders smoothly on shift.
+            Follow this step-by-step guide to configure voyage sync, search cabins and orders,
+            dispatch prints and custom borders, copy digital orders to USB/DL, and post canvas orders smoothly on shift.
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {GUIDE_SECTIONS.map((section) => (
               <div
                 key={section.title}
-                className="rounded-[8px] border p-3 space-y-1.5"
+                className="rounded-[10px] border p-3 space-y-1.5"
                 style={{
                   backgroundColor: palette.panelBackground,
                   borderColor: palette.cardBorderColor,
                 }}
               >
                 <div
-                  className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-[0.03em]"
+                  className="flex items-center gap-1.5 text-[11.5px] font-bold uppercase tracking-[0.03em]"
                   style={{ color: palette.textAccentHeader }}
                 >
                   {section.icon}
@@ -155,47 +164,47 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
                 </ul>
               </div>
             ))}
+          </div>
 
-            {/* Keyboard Shortcuts Card */}
+          {/* Section 7: Keyboard Shortcuts Card */}
+          <div
+            className="rounded-[10px] border p-3 space-y-2"
+            style={{
+              backgroundColor: palette.panelBackground,
+              borderColor: palette.cardBorderColor,
+            }}
+          >
             <div
-              className="rounded-[8px] border p-3 space-y-2"
-              style={{
-                backgroundColor: palette.panelBackground,
-                borderColor: palette.cardBorderColor,
-              }}
+              className="flex items-center gap-1.5 text-[11.5px] font-bold uppercase tracking-[0.03em]"
+              style={{ color: palette.textAccentHeader }}
             >
-              <div
-                className="flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-[0.03em]"
-                style={{ color: palette.textAccentHeader }}
-              >
-                <Keyboard size={14} />
-                <span>6. Keyboard Shortcuts</span>
-              </div>
-              <div className="space-y-1.5">
-                {SHORTCUTS.map((sc) => (
-                  <div
-                    key={sc.keys}
-                    className="flex items-center justify-between gap-2 text-[11.5px]"
+              <Keyboard size={14} />
+              <span>7. Keyboard Shortcuts</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+              {SHORTCUTS.map((sc) => (
+                <div
+                  key={sc.keys}
+                  className="flex items-center justify-between gap-2 text-[11.5px]"
+                >
+                  <kbd
+                    className="px-2 py-0.5 rounded border font-mono text-[11px] font-bold"
+                    style={{
+                      backgroundColor: palette.secondaryBackground,
+                      borderColor: palette.cardBorderColor,
+                      color: palette.textPrimary,
+                    }}
                   >
-                    <kbd
-                      className="px-2 py-0.5 rounded border font-mono text-[11px] font-bold"
-                      style={{
-                        backgroundColor: palette.secondaryBackground,
-                        borderColor: palette.cardBorderColor,
-                        color: palette.textPrimary,
-                      }}
-                    >
-                      {sc.keys}
-                    </kbd>
-                    <span style={{ color: palette.textSecondary }}>{sc.action}</span>
-                  </div>
-                ))}
-              </div>
+                    {sc.keys}
+                  </kbd>
+                  <span style={{ color: palette.textSecondary }}>{sc.action}</span>
+                </div>
+              ))}
             </div>
           </div>
         </div>
 
-        {/* Blended Dark Creator Footer Strip (Consistent Dark Surface in Both Themes) */}
+        {/* Clean Dark Creator Footer Strip */}
         <div
           className="px-4 py-2 border-t flex items-center justify-between gap-3"
           style={{
@@ -204,34 +213,20 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
           }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            {/* Feathered studio portrait seamlessly blended into #0B0C0F */}
-            <div className="relative w-[48px] h-[48px] shrink-0 overflow-hidden select-none">
+            <div className="relative w-[48px] h-[48px] rounded-full overflow-hidden border border-sky-400/40 shrink-0 select-none">
               <img
                 src="/gil-portrait.jpg"
                 alt="Gil Sayat"
                 className="w-full h-full object-cover object-top"
-                style={{
-                  maskImage:
-                    'radial-gradient(ellipse 68% 72% at 50% 44%, #000 54%, rgba(0,0,0,0.6) 76%, transparent 100%)',
-                  WebkitMaskImage:
-                    'radial-gradient(ellipse 68% 72% at 50% 44%, #000 54%, rgba(0,0,0,0.6) 76%, transparent 100%)',
-                }}
-              />
-              <div
-                className="pointer-events-none absolute inset-0"
-                style={{
-                  background:
-                    'radial-gradient(circle at 50% 45%, transparent 48%, #0B0C0F 98%)',
-                }}
               />
             </div>
 
             <div className="leading-tight min-w-0">
               <div className="text-[12px] font-bold text-slate-100 tracking-[0.01em]">
-                Created by Gil
+                Created by Gil Sayat • Inspired by Hassan / MTP
               </div>
               <div className="text-[10.5px] text-slate-400 truncate">
-                {APP_TITLE} • Laboratory Workflow Automation
+                {APP_TITLE} • Photo Lab Workstation
               </div>
             </div>
           </div>
@@ -239,10 +234,10 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
           <button
             type="button"
             onClick={onClose}
-            className="px-5 h-[30px] rounded-[5px] text-[12px] font-bold text-white cursor-pointer hover:opacity-95 shrink-0"
+            className="px-5 h-[32px] rounded-[7px] text-[12px] font-bold text-white cursor-pointer hover:opacity-95 shrink-0"
             style={{ backgroundColor: palette.accentBlue }}
           >
-            Close
+            Close Guide
           </button>
         </div>
       </div>

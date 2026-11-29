@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace LabTools.Views
 {
@@ -11,7 +12,12 @@ namespace LabTools.Views
             var portrait = LabEngine.LoadEmbeddedPortrait();
             if (portrait != null)
             {
-                ImgCreatorPortrait.Source = portrait;
+                PortraitCircle.Fill = new ImageBrush(portrait)
+                {
+                    Stretch = Stretch.UniformToFill,
+                    AlignmentX = AlignmentX.Center,
+                    AlignmentY = AlignmentY.Top
+                };
             }
         }
 

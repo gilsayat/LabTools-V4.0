@@ -183,10 +183,10 @@ namespace LabTools.Views
         </Grid.RowDefinitions>
         <TextBlock x:Name=""TxtSelectionInfo"" Text=""ORDER PHOTOS"" Style=""{DynamicResource CardHeaderTextStyle}""/>
         <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
-          <ListBox x:Name=""LstOrderPhotos"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"">
+          <ListBox x:Name=""LstOrderPhotos"" Background=""Transparent"" BorderThickness=""0"" Padding=""3"" ItemContainerStyle=""{DynamicResource CompactListBoxItemStyle}"" ScrollViewer.HorizontalScrollBarVisibility=""Disabled"">
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <CheckBox IsChecked=""{Binding IsChecked, Mode=TwoWay}"" Content=""{Binding FileName}"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5"" Margin=""2,2""/>
+                <CheckBox IsChecked=""{Binding IsChecked, Mode=TwoWay}"" Content=""{Binding FileName}"" Style=""{DynamicResource CompactCheckBoxStyle}"" Foreground=""{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"" FontFamily=""{DynamicResource LabFontMono}"" FontSize=""11.5""/>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>

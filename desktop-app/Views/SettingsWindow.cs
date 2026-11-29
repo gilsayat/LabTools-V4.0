@@ -10,14 +10,16 @@ namespace LabTools.Views
     public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
     {
         private readonly AppConfig _config;
+        private readonly Action? _onProductionToolsChanged;
         private readonly Dictionary<string, System.Windows.Controls.TextBox> _inputs = new Dictionary<string, System.Windows.Controls.TextBox>(StringComparer.OrdinalIgnoreCase);
 
         public bool SyncedAllFolders { get; private set; }
 
-        public SettingsWindow(AppConfig config)
+        public SettingsWindow(AppConfig config, Action? onProductionToolsChanged = null)
         {
             InitializeComponent();
             _config = config;
+            _onProductionToolsChanged = onProductionToolsChanged;
 
             TxtMasterSync.Text = config.MasterSyncFolder;
             _inputs["MasterSync"] = TxtMasterSync;
@@ -37,6 +39,20 @@ namespace LabTools.Views
             AddFolderRow(MachineRowsPanel, "Machine B:", "MachineB", config.MachineB);
             AddFolderRow(MachineRowsPanel, "Machine C:", "MachineC", config.MachineC);
             AddFolderRow(MachineRowsPanel, "Machine D:", "MachineD", config.MachineD);
+        }
+
+        private void BtnManageMediaSizes_Click(object sender, RoutedEventArgs e)
+        {
+            var win = new MediaSizeManagerWindow(_config) { Owner = this };
+            win.ShowDialog();
+            _onProductionToolsChanged?.Invoke();
+        }
+
+        private void BtnManageTemplates_Click(object sender, RoutedEventArgs e)
+        {
+            var win = new TemplateManagerWindow(_config) { Owner = this };
+            win.ShowDialog();
+            _onProductionToolsChanged?.Invoke();
         }
 
         private void AddFolderRow(StackPanel container, string label, string key, string initialValue)

@@ -1,5 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { HelpCircle, Minus, X } from 'lucide-react';
+import {
+  ClipboardList,
+  Download,
+  FileSpreadsheet,
+  FolderOpen,
+  HelpCircle,
+  History,
+  Image as ImageIcon,
+  Minus,
+  Printer,
+  Search,
+  Settings,
+  Usb,
+  X,
+} from 'lucide-react';
 import {
   AppConfig,
   CabinOrderInfo,
@@ -33,7 +47,7 @@ import {
 import { buildPrintTicket, formatTimestamp } from './lib/ticketEngine';
 import { SplashOverlay } from './components/SplashOverlay';
 import { IdleLogoCanvas } from './components/IdleLogoCanvas';
-import { LabCard, ThemeToggleSwitch } from './components/LabCard';
+import { EditableComboBox, LabCard, ThemeToggleSwitch } from './components/LabCard';
 import { PromptDialog } from './components/PromptDialog';
 import { ImportListModal } from './components/ImportListModal';
 import { OrderHistoryModal } from './components/OrderHistoryModal';
@@ -156,7 +170,6 @@ export default function App() {
 
   // USB & Canvas Studio state
   const [usbDrive, setUsbDrive] = useState(config.UsbDrive || 'D');
-  const [canvasSizeOptions, setCanvasSizeOptions] = useState<string[]>(CANVAS_SIZES);
   const [canvasSize, setCanvasSize] = useState('16x20');
   const [seller, setSeller] = useState('');
 
@@ -1320,9 +1333,6 @@ export default function App() {
     );
 
     if (cleanCabin) setCabinNumber(cleanCabin);
-    if (!canvasSizeOptions.includes(cleanSize)) {
-      setCanvasSizeOptions((prev) => [...prev, cleanSize]);
-    }
     setCanvasSize(cleanSize);
     setSeller(cleanSeller);
 
@@ -1747,10 +1757,10 @@ export default function App() {
               }
             />
             <span
-              className="hidden sm:inline text-[11.5px] font-medium whitespace-nowrap"
-              style={{ color: palette.textSecondary }}
+              className="hidden sm:inline text-[12px] font-semibold whitespace-nowrap"
+              style={{ color: palette.textPrimary }}
             >
-              {config.IsDarkModePreference ? 'Slate Dark' : 'Clean Light'}
+              {config.IsDarkModePreference ? 'Slate Dark' : 'Daylight Light'}
             </span>
           </div>
 
@@ -1759,8 +1769,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
-              title="First-Time Operator Help Guide (F1)"
-              className="inline-flex items-center gap-1.5 px-2.5 h-[28px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              title="Operator Guide (F1)"
+              className="inline-flex items-center gap-1.5 px-2.5 h-[30px] rounded-[8px] border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               style={{
                 backgroundColor: palette.secondaryBackground,
                 borderColor: palette.cardBorderColor,
@@ -1774,37 +1784,39 @@ export default function App() {
               type="button"
               onClick={() => setHistoryOpen(true)}
               title="Voyage Order History (Ctrl+H)"
-              className="px-3 h-[28px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 h-[30px] rounded-[8px] border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               style={{
                 backgroundColor: palette.secondaryBackground,
                 borderColor: palette.cardBorderColor,
                 color: palette.textPrimary,
               }}
             >
-              Voyage Order History
+              <History size={13} style={{ color: palette.textAccentHeader }} />
+              <span>Voyage Order History</span>
             </button>
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="px-3 h-[28px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 h-[30px] rounded-[8px] border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               style={{
                 backgroundColor: palette.secondaryBackground,
                 borderColor: palette.cardBorderColor,
                 color: palette.textPrimary,
               }}
             >
-              Settings / Folders
+              <Settings size={13} style={{ color: palette.textAccentHeader }} />
+              <span>Settings / Folders</span>
             </button>
           </div>
         </nav>
 
-        {/* 2. MAIN WORKSPACE: 3-CARD LEFT COLUMN + 4-CARD RIGHT COLUMN (FITTED TO 960x760) */}
-        <main className="flex-1 min-h-0 p-2.5 grid grid-cols-1 md:grid-cols-[minmax(0,1.82fr)_minmax(265px,1fr)] gap-2.5">
+        {/* 2. MAIN WORKSPACE: 3-CARD LEFT COLUMN + 4-CARD RIGHT COLUMN (1:1 BLENDED LAYOUT) */}
+        <main className="flex-1 min-h-0 p-2.5 grid grid-cols-1 md:grid-cols-[minmax(0,1.52fr)_minmax(285px,1fr)] gap-2.5">
           {/* LEFT COLUMN */}
           <div className="flex flex-col gap-2.5 min-w-0 min-h-0">
             {/* CARD 1: SEARCH & PHOTO QUEUE */}
             <LabCard title="SEARCH & PHOTO QUEUE" palette={palette} className="flex-1 min-h-0">
-              {/* Row 1: Expanded Search Input (Auto-Scroll Left) + Balanced Find & Clear All */}
+              {/* Row 1: Search Input + Find + Clear All */}
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 mb-1.5 shrink-0">
                 <input
                   ref={searchInputRef}
@@ -1830,8 +1842,8 @@ export default function App() {
                       runSearch(searchText);
                     }
                   }}
-                  placeholder="Search Cabin, Order ID, or File... (Ctrl+F)"
-                  className="flex-1 min-w-[140px] h-[30px] px-2.5 rounded-[5px] border text-[13px] outline-none"
+                  placeholder="FileName - OrderID - Cabin No"
+                  className="flex-1 min-w-[140px] h-[32px] px-2.5 rounded-[8px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7]"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1842,15 +1854,16 @@ export default function App() {
                   type="button"
                   onClick={() => runSearch(searchText)}
                   disabled={isSearching}
-                  className="w-[100px] h-[30px] rounded-[5px] text-[12px] font-bold text-white cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap"
+                  className="w-[86px] h-[32px] rounded-[8px] text-[12px] font-semibold text-white cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap inline-flex items-center justify-center gap-1.5 hover:opacity-95"
                   style={{ backgroundColor: palette.accentBlue }}
                 >
-                  Find
+                  <Search size={13} />
+                  <span>Find</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleClearAll}
-                  className="w-[104px] h-[30px] rounded-[5px] border text-[12px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                  className="w-[86px] h-[32px] rounded-[8px] border text-[12px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1861,19 +1874,20 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Row 2: 3 Utility Buttons */}
+              {/* Row 2: 3 Utility Buttons with Crisp Vector Icons */}
               <div className="grid grid-cols-3 gap-2 mb-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => filePickerRef.current?.click()}
-                  className="h-[30px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  className="h-[30px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
                     color: palette.textPrimary,
                   }}
                 >
-                  Select Other Source
+                  <FolderOpen size={13} style={{ color: palette.textAccentHeader }} className="shrink-0" />
+                  <span className="truncate">Other Source</span>
                 </button>
                 <input
                   ref={filePickerRef}
@@ -1890,34 +1904,36 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setImportModalOpen(true)}
-                  className="h-[30px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  className="h-[30px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
                     color: palette.textPrimary,
                   }}
                 >
-                  Import CSV / Clipboard
+                  <FileSpreadsheet size={13} style={{ color: palette.textAccentHeader }} className="shrink-0" />
+                  <span className="truncate">Import List</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleCheckOrderIds}
-                  className="h-[30px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  className="h-[30px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer px-2 inline-flex items-center justify-center gap-1.5 truncate"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
                     color: palette.textPrimary,
                   }}
                 >
-                  Check Order IDs
+                  <ClipboardList size={13} style={{ color: palette.textAccentHeader }} className="shrink-0" />
+                  <span className="truncate">Check Orders</span>
                 </button>
               </div>
 
-              {/* Row 3: Checked File List + Select/Unselect/Count Sidebar */}
-              <div className="flex-1 min-h-[168px] grid grid-cols-1 sm:grid-cols-[1fr_132px] gap-2.5">
+              {/* Row 3: Compact 26px File Queue + Right Selection & Counter Sidebar */}
+              <div className="flex-1 min-h-[168px] grid grid-cols-1 sm:grid-cols-[1fr_124px] gap-2.5">
                 <div
-                  className="h-full min-h-[168px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                  className="h-full min-h-[168px] overflow-y-auto rounded-[8px] border lab-scroll select-none p-1"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1949,7 +1965,7 @@ export default function App() {
                             setPreviewUrl(item.PreviewUrl || null);
                             setPreviewLabel(item.FileName);
                           }}
-                          className="px-2.5 py-1.5 flex items-center gap-2 cursor-pointer text-[12.5px]"
+                          className="h-[26px] px-2 rounded-[5px] mb-[1px] flex items-center gap-2 cursor-pointer text-[11.5px] font-mono font-medium transition-colors"
                           style={{
                             backgroundColor: isSelected
                               ? palette.accentBlue
@@ -1969,7 +1985,7 @@ export default function App() {
                                 )
                               );
                             }}
-                            className="cursor-pointer shrink-0"
+                            className="cursor-pointer shrink-0 w-[14px] h-[14px] accent-[#1884F7]"
                           />
                           <span className="truncate">{item.FileName}</span>
                         </div>
@@ -1979,13 +1995,13 @@ export default function App() {
                 </div>
 
                 {/* Right Sidebar inside Card 1 */}
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-1.5">
                   <button
                     type="button"
                     onClick={() =>
                       setFiles((prev) => prev.map((f) => ({ ...f, Checked: true })))
                     }
-                    className="h-[34px] rounded-[5px] border text-[12px] font-bold cursor-pointer"
+                    className="h-[31px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer"
                     style={{
                       backgroundColor: palette.secondaryBackground,
                       borderColor: palette.cardBorderColor,
@@ -1999,7 +2015,7 @@ export default function App() {
                     onClick={() =>
                       setFiles((prev) => prev.map((f) => ({ ...f, Checked: false })))
                     }
-                    className="h-[34px] rounded-[5px] border text-[12px] font-bold cursor-pointer"
+                    className="h-[31px] rounded-[8px] border text-[11.5px] font-semibold cursor-pointer"
                     style={{
                       backgroundColor: palette.secondaryBackground,
                       borderColor: palette.cardBorderColor,
@@ -2010,7 +2026,7 @@ export default function App() {
                   </button>
 
                   <div
-                    className="h-[82px] mt-1 rounded-[10px] border flex flex-col items-center justify-center text-center px-2"
+                    className="flex-1 min-h-[76px] mt-0.5 rounded-[8px] border flex flex-col items-center justify-center text-center px-2"
                     style={{
                       backgroundColor: palette.secondaryBackground,
                       borderColor: palette.cardBorderColor,
@@ -2018,19 +2034,41 @@ export default function App() {
                   >
                     {files.length === 0 ? (
                       <>
-                        <div className="text-[16px] font-bold leading-tight">0</div>
-                        <div className="text-[12px] font-bold">Files Found</div>
+                        <div
+                          className="text-[18px] font-mono font-bold leading-tight"
+                          style={{ color: palette.textAccentHeader }}
+                        >
+                          0
+                        </div>
+                        <div
+                          className="text-[10.5px] font-semibold mt-0.5"
+                          style={{ color: palette.textSecondary }}
+                        >
+                          Files Found
+                        </div>
                       </>
                     ) : (
                       <>
-                        <div className="text-[13px] font-bold leading-snug">
-                          {checkedFiles.length} Checked
+                        <div
+                          className="text-[16px] font-mono font-bold leading-tight"
+                          style={{ color: palette.textAccentHeader }}
+                        >
+                          {checkedFiles.length} / {files.length}
                         </div>
-                        <div className="text-[12.5px] font-bold leading-snug">
-                          {files.length} Found
+                        <div
+                          className="text-[10.5px] font-semibold mt-0.5"
+                          style={{ color: palette.textSecondary }}
+                        >
+                          Checked / Found
                         </div>
                       </>
                     )}
+                    <div
+                      className="text-[9.5px] mt-1.5 opacity-75"
+                      style={{ color: palette.textSecondary }}
+                    >
+                      Drag &amp; drop files
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2054,13 +2092,16 @@ export default function App() {
               </div>
             </LabCard>
 
-            {/* CARD 2: PRINT DISPATCH */}
+            {/* CARD 2: PRINT DISPATCH (4 CLEAN ROWS + FULL-HEIGHT RIGHT PRINT BUTTON) */}
             <LabCard title="PRINT DISPATCH" palette={palette} className="shrink-0">
-              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] lg:grid-cols-[minmax(0,1fr)_206px] gap-2.5 lg:gap-3 items-stretch">
+              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch">
                 <div className="flex flex-col gap-1.5 min-w-0">
-                  {/* Machine + Status */}
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <label className="text-[12px] font-bold w-[54px] shrink-0">
+                  {/* Row 1: Machine + Live Status */}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <label
+                      className="text-[11.5px] font-semibold w-[54px] shrink-0"
+                      style={{ color: palette.textSecondary }}
+                    >
                       Machine:
                     </label>
                     <select
@@ -2071,7 +2112,7 @@ export default function App() {
                           SelectedMachine: e.target.value as MachineName,
                         }))
                       }
-                      className="w-[112px] lg:w-[136px] h-[26px] px-1.5 lg:px-2 rounded border text-[12px] outline-none shrink-0"
+                      className="w-[126px] h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none shrink-0"
                       style={{
                         backgroundColor: palette.secondaryBackground,
                         borderColor: palette.cardBorderColor,
@@ -2085,7 +2126,7 @@ export default function App() {
                       ))}
                     </select>
                     <span
-                      className="text-[11px] lg:text-[11.5px] font-bold truncate"
+                      className="text-[11.5px] font-bold truncate"
                       style={{
                         color:
                           machineStatus === 'online'
@@ -2103,17 +2144,20 @@ export default function App() {
                     </span>
                   </div>
 
-                  {/* Cabin + Qty + Auto 4W */}
-                  <div className="flex items-center gap-1.5 lg:gap-2 min-w-0">
-                    <label className="text-[12px] font-bold w-[44px] shrink-0">
+                  {/* Row 2: Cabin + Qty Stepper + Auto 4W */}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <label
+                      className="text-[11.5px] font-semibold w-[54px] shrink-0"
+                      style={{ color: palette.textSecondary }}
+                    >
                       Cabin:
                     </label>
                     <input
                       type="text"
                       value={cabinNumber}
                       onChange={(e) => setCabinNumber(e.target.value)}
-                      placeholder="e.g. 7204"
-                      className="w-[70px] lg:w-[86px] h-[26px] px-1.5 rounded border text-[12.5px] text-center outline-none shrink-0"
+                      placeholder="ex. 1234"
+                      className="w-[84px] h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7] shrink-0"
                       style={{
                         backgroundColor: palette.secondaryBackground,
                         borderColor: palette.cardBorderColor,
@@ -2121,77 +2165,98 @@ export default function App() {
                       }}
                     />
 
-                    <label className="text-[12px] font-bold ml-0.5 shrink-0">Qty:</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={99}
-                      value={printQty}
-                      onChange={(e) =>
-                        setPrintQty(Math.max(1, Math.min(99, Number(e.target.value) || 1)))
-                      }
-                      className="w-[46px] lg:w-[52px] h-[26px] px-1 rounded border text-[12.5px] text-center outline-none shrink-0"
-                      style={{
-                        backgroundColor: palette.secondaryBackground,
-                        borderColor: palette.cardBorderColor,
-                        color: palette.textPrimary,
-                      }}
-                    />
+                    <label
+                      className="text-[11.5px] font-semibold shrink-0"
+                      style={{ color: palette.textSecondary }}
+                    >
+                      Qty:
+                    </label>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPrintQty((q) => Math.max(1, q - 1))}
+                        className="w-[22px] h-[30px] rounded-[6px] border text-[13px] font-bold cursor-pointer flex items-center justify-center"
+                        style={{
+                          backgroundColor: palette.secondaryBackground,
+                          borderColor: palette.cardBorderColor,
+                          color: palette.textPrimary,
+                        }}
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={printQty}
+                        onChange={(e) =>
+                          setPrintQty(Math.max(1, Math.min(99, Number(e.target.value) || 1)))
+                        }
+                        className="w-[34px] h-[30px] px-0.5 rounded-[6px] border text-[12.5px] font-mono font-bold text-center outline-none"
+                        style={{
+                          backgroundColor: palette.secondaryBackground,
+                          borderColor: palette.cardBorderColor,
+                          color: palette.textPrimary,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setPrintQty((q) => Math.min(99, q + 1))}
+                        className="w-[22px] h-[30px] rounded-[6px] border text-[13px] font-bold cursor-pointer flex items-center justify-center"
+                        style={{
+                          backgroundColor: palette.secondaryBackground,
+                          borderColor: palette.cardBorderColor,
+                          color: palette.textPrimary,
+                        }}
+                      >
+                        +
+                      </button>
+                    </div>
 
-                    <label className="inline-flex items-center gap-1 text-[11.5px] lg:text-[12px] font-bold ml-0.5 cursor-pointer select-none whitespace-nowrap">
+                    <label className="inline-flex items-center gap-1.5 text-[12px] font-semibold ml-1 cursor-pointer select-none whitespace-nowrap">
                       <input
                         type="checkbox"
                         checked={auto4W}
                         onChange={(e) => setAuto4W(e.target.checked)}
+                        className="w-[14px] h-[14px] accent-[#1884F7] cursor-pointer"
                       />
-                      Auto 4W
+                      <span>Auto 4W</span>
                     </label>
                   </div>
 
-                  {/* Size */}
+                  {/* Row 3: Full-Width Editable Size */}
                   <div className="flex items-center gap-2">
-                    <label className="text-[12px] font-bold w-[46px] shrink-0">
+                    <label
+                      className="text-[11.5px] font-semibold w-[54px] shrink-0"
+                      style={{ color: palette.textSecondary }}
+                    >
                       Size:
                     </label>
-                    <select
+                    <EditableComboBox
                       value={printSize}
-                      onChange={(e) => setPrintSize(e.target.value)}
-                      className="flex-1 h-[26px] px-2 rounded border text-[12px] outline-none"
-                      style={{
-                        backgroundColor: palette.secondaryBackground,
-                        borderColor: palette.cardBorderColor,
-                        color: palette.textPrimary,
-                      }}
-                    >
-                      {allPrintSizeOptions.map((sz) => (
-                        <option key={sz} value={sz}>
-                          {sz}
-                        </option>
-                      ))}
-                    </select>
+                      options={allPrintSizeOptions}
+                      onChange={setPrintSize}
+                      palette={palette}
+                      className="flex-1"
+                    />
                   </div>
 
-                  {/* Order Type */}
+                  {/* Row 4: Full-Width Editable Order Type */}
                   <div className="flex items-center gap-2">
-                    <label className="text-[12px] font-bold w-[46px] shrink-0">
+                    <label
+                      className="text-[11.5px] font-semibold w-[54px] shrink-0"
+                      style={{ color: palette.textSecondary }}
+                    >
                       Type:
                     </label>
-                    <select
+                    <EditableComboBox
                       value={orderType}
-                      onChange={(e) => setOrderType(e.target.value)}
-                      className="flex-1 h-[25px] px-2 rounded border text-[12px] outline-none"
-                      style={{
-                        backgroundColor: palette.secondaryBackground,
-                        borderColor: palette.cardBorderColor,
-                        color: palette.textPrimary,
-                      }}
-                    >
-                      {ORDER_TYPES.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
+                      options={ORDER_TYPES}
+                      onChange={setOrderType}
+                      palette={palette}
+                      placeholder="Manual Order"
+                      className="flex-1"
+                    />
                   </div>
                 </div>
 
@@ -2199,10 +2264,15 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleExecutePrint}
-                  className="min-h-[70px] sm:min-h-full rounded-[6px] text-[20px] font-bold tracking-[0.06em] text-white cursor-pointer transition-opacity hover:opacity-95 active:scale-[0.99]"
+                  title="Dispatch Checked Photos To Printer (Ctrl+P)"
+                  className="min-h-[76px] sm:min-h-full rounded-[8px] text-white cursor-pointer transition-opacity hover:opacity-95 active:scale-[0.99] flex flex-col items-center justify-center gap-1"
                   style={{ backgroundColor: palette.accentTeal }}
                 >
-                  PRINT
+                  <Printer size={22} />
+                  <span className="text-[18px] font-bold tracking-[0.06em] leading-none">
+                    PRINT
+                  </span>
+                  <span className="text-[10px] font-mono opacity-80">Ctrl + P</span>
                 </button>
               </div>
             </LabCard>
@@ -2211,7 +2281,12 @@ export default function App() {
             <LabCard title="USB TRANSFER & CANVAS ORDER STUDIO" palette={palette} className="shrink-0">
               {/* Top Half: USB & Downloads Transfer */}
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                <label className="text-[12px] font-bold">USB:</label>
+                <label
+                  className="text-[11.5px] font-semibold"
+                  style={{ color: palette.textSecondary }}
+                >
+                  USB:
+                </label>
                 <input
                   type="text"
                   value={usbDrive}
@@ -2222,7 +2297,7 @@ export default function App() {
                     }
                   }}
                   maxLength={2}
-                  className="w-[48px] h-[25px] px-1.5 rounded border text-[12.5px] font-bold text-center outline-none"
+                  className="w-[44px] h-[30px] px-1.5 rounded-[7px] border text-[12.5px] font-mono font-bold text-center outline-none"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -2230,13 +2305,18 @@ export default function App() {
                   }}
                 />
 
-                <label className="text-[12px] font-bold ml-0.5 shrink-0">Cabin:</label>
+                <label
+                  className="text-[11.5px] font-semibold ml-0.5 shrink-0"
+                  style={{ color: palette.textSecondary }}
+                >
+                  Cabin:
+                </label>
                 <input
                   type="text"
                   value={cabinNumber}
                   onChange={(e) => setCabinNumber(e.target.value)}
-                  placeholder="e.g. 7204"
-                  className="w-[74px] lg:w-[104px] h-[25px] px-1.5 lg:px-2 rounded border text-[12.5px] text-center outline-none shrink-0"
+                  placeholder="ex. 1234"
+                  className="w-[84px] h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7] shrink-0"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -2244,22 +2324,24 @@ export default function App() {
                   }}
                 />
 
-                <div className="flex-1 min-w-[160px] grid grid-cols-2 gap-1.5 lg:gap-2">
+                <div className="flex-1 min-w-[170px] grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={handleCopyToUsb}
-                    className="h-[29px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
+                    className="h-[31px] px-2 rounded-[8px] text-[12px] font-semibold text-white cursor-pointer hover:opacity-95 whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                     style={{ backgroundColor: palette.accentBlue }}
                   >
-                    Copy To USB
+                    <Usb size={13} />
+                    <span>Copy To USB</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyToDownloads}
-                    className="h-[29px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
+                    className="h-[31px] px-2 rounded-[8px] text-[12px] font-semibold text-white cursor-pointer hover:opacity-95 whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                     style={{ backgroundColor: palette.accentBlue }}
                   >
-                    Copy To DL
+                    <Download size={13} />
+                    <span>Copy To DL</span>
                   </button>
                 </div>
               </div>
@@ -2275,16 +2357,16 @@ export default function App() {
                 {/* Left-Aligned Inline NEXT CANVAS NO. Readout */}
                 <div className="flex items-center gap-2.5 py-0.5">
                   <span
-                    className="text-[11.5px] font-extrabold uppercase tracking-[0.06em]"
+                    className="text-[11px] font-bold uppercase tracking-[0.06em]"
                     style={{ color: palette.textSecondary }}
                   >
                     NEXT CANVAS NO.
                   </span>
                   <span
-                    className="px-2.5 py-0.5 rounded-[6px] border text-[17px] leading-tight font-extrabold font-mono tabular-nums tracking-[0.06em]"
+                    className="px-2.5 py-0.5 rounded-[6px] border text-[16px] leading-tight font-extrabold font-mono tabular-nums tracking-[0.06em]"
                     style={{
-                      backgroundColor: palette.secondaryBackground,
-                      borderColor: palette.cardBorderColor,
+                      backgroundColor: 'rgba(15, 157, 138, 0.14)',
+                      borderColor: 'rgba(21, 184, 162, 0.42)',
                       color: palette.canvasHeaderText,
                     }}
                   >
@@ -2293,17 +2375,22 @@ export default function App() {
                 </div>
 
                 {/* Repositioned Inputs + Full-Height Post Canvas Order Button */}
-                <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] lg:grid-cols-[minmax(0,1fr)_192px] gap-2.5 items-stretch">
-                  <div className="flex flex-col gap-2 min-w-0">
+                <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch">
+                  <div className="flex flex-col gap-1.5 min-w-0">
                     <div className="grid grid-cols-2 gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <label className="text-[12px] font-bold shrink-0">Cabin:</label>
+                        <label
+                          className="text-[11.5px] font-semibold w-[44px] shrink-0"
+                          style={{ color: palette.textSecondary }}
+                        >
+                          Cabin:
+                        </label>
                         <input
                           type="text"
                           value={cabinNumber}
                           onChange={(e) => setCabinNumber(e.target.value)}
-                          placeholder="e.g. 7204"
-                          className="w-full min-w-0 h-[26px] px-2 rounded border text-[12.5px] text-center outline-none"
+                          placeholder="ex. 1234"
+                          className="w-full min-w-0 h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7]"
                           style={{
                             backgroundColor: palette.secondaryBackground,
                             borderColor: palette.cardBorderColor,
@@ -2313,34 +2400,36 @@ export default function App() {
                       </div>
 
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <label className="text-[12px] font-bold shrink-0">Size:</label>
-                        <select
-                          value={canvasSize}
-                          onChange={(e) => setCanvasSize(e.target.value)}
-                          className="w-full min-w-0 h-[26px] px-1.5 rounded border text-[12px] outline-none"
-                          style={{
-                            backgroundColor: palette.secondaryBackground,
-                            borderColor: palette.cardBorderColor,
-                            color: palette.textPrimary,
-                          }}
+                        <label
+                          className="text-[11.5px] font-semibold shrink-0"
+                          style={{ color: palette.textSecondary }}
                         >
-                          {canvasSizeOptions.map((s) => (
-                            <option key={s} value={s}>
-                              {s}
-                            </option>
-                          ))}
-                        </select>
+                          Size:
+                        </label>
+                        <EditableComboBox
+                          value={canvasSize}
+                          options={CANVAS_SIZES}
+                          onChange={setCanvasSize}
+                          palette={palette}
+                          placeholder="16x20"
+                          className="flex-1"
+                        />
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <label className="text-[12px] font-bold shrink-0">Seller:</label>
+                      <label
+                        className="text-[11.5px] font-semibold w-[44px] shrink-0"
+                        style={{ color: palette.textSecondary }}
+                      >
+                        Seller:
+                      </label>
                       <input
                         type="text"
                         value={seller}
                         onChange={(e) => setSeller(e.target.value)}
-                        placeholder="ID / Name"
-                        className="flex-1 min-w-0 h-[26px] px-2 rounded border text-[12.5px] text-center outline-none"
+                        placeholder="Seller ID / Name (default FREE)"
+                        className="flex-1 min-w-0 h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7]"
                         style={{
                           backgroundColor: palette.secondaryBackground,
                           borderColor: palette.cardBorderColor,
@@ -2353,10 +2442,11 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handlePostCanvasOrder}
-                    className="min-h-[54px] sm:min-h-full rounded-[6px] text-[13px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap px-3"
+                    className="min-h-[58px] sm:min-h-full rounded-[8px] text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap px-3 flex flex-col items-center justify-center gap-1"
                     style={{ backgroundColor: palette.accentTeal }}
                   >
-                    Post Canvas Order
+                    <ImageIcon size={17} />
+                    <span>Post Canvas Order</span>
                   </button>
                 </div>
               </div>
@@ -2366,31 +2456,48 @@ export default function App() {
           {/* RIGHT COLUMN — 4 STACKED CARDS */}
           <div className="flex flex-col gap-2.5 min-w-0 min-h-0">
             {/* R1: LIVE PREVIEW */}
-            <LabCard title="LIVE PREVIEW" palette={palette} className="shrink-0">
-              <div className="w-full h-[182px] rounded-[5px] bg-[#121316] flex items-center justify-center overflow-hidden relative">
+            <LabCard
+              title="LIVE PREVIEW"
+              rightBadge={
+                <span
+                  className="text-[10px] font-mono"
+                  style={{ color: palette.textSecondary }}
+                >
+                  {previewLabel || 'Idle Viewfinder'}
+                </span>
+              }
+              palette={palette}
+              className="shrink-0"
+            >
+              <div className="w-full h-[182px] rounded-[8px] bg-[#121316] flex items-center justify-center overflow-hidden relative">
                 {previewUrl ? (
-                  <>
-                    <img
-                      src={previewUrl}
-                      alt={previewLabel || 'Live Photo Preview'}
-                      className="w-full h-full object-contain"
-                    />
-                    {previewLabel && (
-                      <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-black/70 text-[10.5px] text-slate-200 font-mono">
-                        {previewLabel}
-                      </div>
-                    )}
-                  </>
+                  <img
+                    src={previewUrl}
+                    alt={previewLabel || 'Live Photo Preview'}
+                    className="w-full h-full object-contain"
+                  />
                 ) : (
                   <IdleLogoCanvas />
                 )}
               </div>
             </LabCard>
 
-            {/* R2: DIGITAL ORDER MONITOR */}
-            <LabCard title="DIGITAL ORDER MONITOR" palette={palette} className="shrink-0">
+            {/* R2: LIVE FOLDER MONITOR (BIGGER, BOLD, HIGH-VISIBILITY ORDER CABIN READOUT) */}
+            <LabCard
+              title="LIVE FOLDER MONITOR"
+              rightBadge={
+                <span
+                  className="text-[10px] font-mono font-semibold"
+                  style={{ color: palette.statusGreen }}
+                >
+                  ActiveVoyage.txt Synced
+                </span>
+              }
+              palette={palette}
+              className="shrink-0"
+            >
               <div
-                className={`h-[26px] flex items-center justify-center text-[13px] font-bold transition-opacity ${
+                className={`min-h-[30px] flex items-center justify-center text-[15.5px] font-bold tracking-[0.01em] transition-opacity ${
                   isFlashingOrder ? 'animate-pulse' : ''
                 }`}
                 style={{
@@ -2406,7 +2513,7 @@ export default function App() {
             {/* R3: CABIN ORDERS */}
             <LabCard title={cabinOrdersTitle} palette={palette} className="flex-1 min-h-0">
               <div
-                className="flex-1 min-h-[118px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                className="flex-1 min-h-[116px] overflow-y-auto rounded-[8px] border lab-scroll select-none p-1"
                 style={{
                   backgroundColor: palette.secondaryBackground,
                   borderColor: palette.cardBorderColor,
@@ -2417,7 +2524,7 @@ export default function App() {
                     className="h-full flex items-center justify-center text-center px-3 text-[11.5px]"
                     style={{ color: palette.textSecondary }}
                   >
-                    Enter a cabin (e.g. 7204) and click &ldquo;Check Order IDs&rdquo;.
+                    Enter a cabin (ex. 1234) and click &ldquo;Check Orders&rdquo;.
                   </div>
                 ) : (
                   cabinOrders.map((order) => {
@@ -2433,7 +2540,7 @@ export default function App() {
                         }}
                         onDoubleClick={() => setViewerOrder(order)}
                         title="Double-click to view & select photos"
-                        className="px-2.5 h-[27px] flex items-center justify-between gap-2 cursor-pointer text-[12px]"
+                        className="px-2 h-[26px] rounded-[5px] mb-[1px] flex items-center justify-between gap-2 cursor-pointer text-[11.5px]"
                         style={{
                           backgroundColor: isSelected
                             ? palette.accentBlue
@@ -2441,9 +2548,9 @@ export default function App() {
                           color: isSelected ? '#FFFFFF' : palette.textPrimary,
                         }}
                       >
-                        <span className="font-bold shrink-0">#{order.OrderId}</span>
+                        <span className="font-mono font-bold shrink-0">#{order.OrderId}</span>
                         <span
-                          className="text-[11px] font-bold truncate"
+                          className="text-[11px] font-semibold truncate"
                           style={{
                             color: isSelected ? '#FFFFFF' : palette.textAccentHeader,
                           }}

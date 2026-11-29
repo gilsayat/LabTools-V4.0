@@ -73,7 +73,7 @@ namespace LabTools.Views
         </Grid.RowDefinitions>
         <TextBlock Text=""CONFIGURED SIZES"" Style=""{DynamicResource CardHeaderTextStyle}""/>
         <Border Grid.Row=""1"" CornerRadius=""8"" Background=""{DynamicResource LabInputBgBrush}"" BorderBrush=""{DynamicResource LabInputBorderBrush}"" BorderThickness=""1"" ClipToBounds=""True"">
-          <ListBox x:Name=""LstSizes"" Background=""Transparent"" BorderThickness=""0"" Padding=""4"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontSize=""12""/>
+          <ListBox x:Name=""LstSizes"" Background=""Transparent"" BorderThickness=""0"" Padding=""3"" ItemContainerStyle=""{DynamicResource CompactListBoxItemStyle}"" FontSize=""12"" FontWeight=""Medium""/>
         </Border>
       </Grid>
     </Border>
@@ -95,7 +95,7 @@ namespace LabTools.Views
           <TextBox x:Name=""TxtBlock1PrintName"" Grid.Column=""2"" Height=""34"" Tag=""PrintName"" Style=""{DynamicResource FluentInputTextBoxStyle}""/>
         </Grid>
 
-        <CheckBox x:Name=""ChkMultiBlock"" Content=""Enable Second Block (Combo Print)"" Foreground=""{DynamicResource LabTextPrimaryBrush}"" FontWeight=""SemiBold"" FontSize=""12"" Padding=""6,0,0,0"" VerticalContentAlignment=""Center"" Margin=""0,0,0,8""/>
+        <CheckBox x:Name=""ChkMultiBlock"" Content=""Enable Second Block (Combo Print)"" Style=""{DynamicResource CompactCheckBoxStyle}"" FontWeight=""SemiBold"" Margin=""0,0,0,8""/>
 
         <TextBlock Text=""Block 2 Size / PrintName:"" Style=""{DynamicResource FieldLabelStyle}"" Margin=""0,0,0,4""/>
         <Grid Margin=""0,0,0,12"">

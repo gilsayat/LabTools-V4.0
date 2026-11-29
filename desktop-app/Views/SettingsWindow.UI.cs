@@ -12,7 +12,7 @@ namespace LabTools.Views
 
         private void InitializeComponent()
         {
-            XamlViewHelper.ConfigureFluentWindow(this, "Settings & Network Folders", 760, 680, ResizeMode.CanMinimize, WindowStartupLocation.CenterOwner);
+            XamlViewHelper.ConfigureFluentWindow(this, "Settings & Network Folders", 760, 720, ResizeMode.CanMinimize, WindowStartupLocation.CenterOwner);
             var root = XamlViewHelper.LoadRoot(SettingsXaml);
             Content = root;
 
@@ -24,6 +24,8 @@ namespace LabTools.Views
             XamlViewHelper.Require<Grid>(root, "TitleBarGrid").MouseLeftButtonDown += TitleBar_MouseLeftButtonDown;
             XamlViewHelper.Require<Button>(root, "BtnCloseTop").Click += BtnCancel_Click;
             XamlViewHelper.Require<Button>(root, "BtnBrowseMasterSync").Click += BrowseFolder_Click;
+            XamlViewHelper.Require<Button>(root, "BtnManageMediaSizes").Click += BtnManageMediaSizes_Click;
+            XamlViewHelper.Require<Button>(root, "BtnManageTemplates").Click += BtnManageTemplates_Click;
             XamlViewHelper.Require<Button>(root, "BtnSyncAll").Click += BtnSyncAll_Click;
             XamlViewHelper.Require<Button>(root, "BtnSaveLocal").Click += BtnSaveLocal_Click;
             XamlViewHelper.Require<Button>(root, "BtnCancel").Click += BtnCancel_Click;
@@ -43,7 +45,7 @@ namespace LabTools.Views
 
   <Grid x:Name=""TitleBarGrid"" Grid.Row=""0"" Background=""{DynamicResource LabTitleBarBrush}"">
     <Border BorderBrush=""{DynamicResource LabHairlineBrush}"" BorderThickness=""0,0,0,1"" IsHitTestVisible=""False""/>
-    <TextBlock Text=""Settings &amp; Multi-PC Network Folders (One-File Brain)"" FontFamily=""{DynamicResource LabFontDisplay}"" FontSize=""13.5"" FontWeight=""Bold"" Foreground=""{DynamicResource LabAccentHeaderBrush}"" VerticalAlignment=""Center"" Margin=""16,0""/>
+    <TextBlock Text=""Settings, Production Tools &amp; Multi-PC Network Folders"" FontFamily=""{DynamicResource LabFontDisplay}"" FontSize=""13.5"" FontWeight=""Bold"" Foreground=""{DynamicResource LabAccentHeaderBrush}"" VerticalAlignment=""Center"" Margin=""16,0""/>
     <Button x:Name=""BtnCloseTop"" Style=""{DynamicResource ChromeCloseButtonStyle}"" HorizontalAlignment=""Right"" Margin=""0,0,6,0"">
       <Path Data=""{DynamicResource IconClose}"" Stroke=""{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"" StrokeThickness=""1.6"" Width=""10"" Height=""10"" Stretch=""Uniform""/>
     </Button>
@@ -69,6 +71,32 @@ namespace LabTools.Views
           <CheckBox x:Name=""ChkHybridShip"" Style=""{DynamicResource FluentCapsuleToggleStyle}"">
             <TextBlock Text=""HybridShip Mode (Auto-copy printed photos to Cabin Downloads folder on this PC)"" FontSize=""11.5"" FontWeight=""SemiBold"" Foreground=""{DynamicResource LabTextPrimaryBrush}""/>
           </CheckBox>
+        </StackPanel>
+      </Border>
+
+      <!-- Production Tools: Media Sizes & Border PNG Templates -->
+      <Border Style=""{DynamicResource FluentCardStyle}"" Margin=""0,0,0,12"">
+        <StackPanel>
+          <TextBlock Text=""PRODUCTION TOOLS (MEDIA SIZES &amp; BORDER TEMPLATES)"" Style=""{DynamicResource CardHeaderTextStyle}""/>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width=""*""/>
+              <ColumnDefinition Width=""10""/>
+              <ColumnDefinition Width=""*""/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name=""BtnManageMediaSizes"" Grid.Column=""0"" Height=""36"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
+              <StackPanel Orientation=""Horizontal"">
+                <Path Data=""{DynamicResource IconPrint}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""14"" Height=""14"" Stretch=""Uniform"" Margin=""0,0,8,0""/>
+                <TextBlock Text=""Manage Media Sizes &amp; Print Rules"" FontWeight=""SemiBold""/>
+              </StackPanel>
+            </Button>
+            <Button x:Name=""BtnManageTemplates"" Grid.Column=""2"" Height=""36"" Style=""{DynamicResource SecondaryFluentButtonStyle}"">
+              <StackPanel Orientation=""Horizontal"">
+                <Path Data=""{DynamicResource IconCanvas}"" Stroke=""{DynamicResource LabAccentHeaderBrush}"" StrokeThickness=""1.6"" Width=""14"" Height=""14"" Stretch=""Uniform"" Margin=""0,0,8,0""/>
+                <TextBlock Text=""Manage Border PNG Templates"" FontWeight=""SemiBold""/>
+              </StackPanel>
+            </Button>
+          </Grid>
         </StackPanel>
       </Border>
 
