@@ -16,7 +16,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install dependencies & build optimized web bundle
         shell: pwsh
@@ -36,7 +36,7 @@ jobs:
           if (Test-Path $hostDir) { Remove-Item -Recurse -Force $hostDir }
           New-Item -ItemType Directory -Force -Path "$hostDir/wwwroot" | Out-Null
 
-          # Copy only runtime web assets needed inside the desktop EXE (keeps EXE tiny, ~1.5-2.5 MB)
+          # Copy only runtime web assets needed inside the desktop EXE
           Copy-Item -Recurse -Force "dist/*" "$hostDir/wwwroot/"
           Remove-Item -Force -ErrorAction SilentlyContinue `
             "$hostDir/wwwroot/pwa-*.png", `
@@ -45,6 +45,10 @@ jobs:
             "$hostDir/wwwroot/registerSW.js", `
             "$hostDir/wwwroot/manifest.webmanifest", `
             "$hostDir/wwwroot/workbox-*.js"
+
+          # Compress web bundle into a single embedded ZIP to keep portable EXE well under 5 MB
+          Compress-Archive -Path "$hostDir/wwwroot/*" -DestinationPath "$hostDir/wwwroot.zip" -CompressionLevel Optimal -Force
+          Remove-Item -Recurse -Force "$hostDir/wwwroot"
 
           Copy-Item -Force "public/labtools_icon.ico" "$hostDir/labtools_icon.ico"
 
@@ -63,7 +67,6 @@ jobs:
               <ApplicationIcon>labtools_icon.ico</ApplicationIcon>
               <PublishSingleFile>true</PublishSingleFile>
               <SelfContained>false</SelfContained>
-              <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
               <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
               <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
               <DebugType>none</DebugType>
@@ -71,7 +74,7 @@ jobs:
             </PropertyGroup>
             <ItemGroup>
               <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-              <EmbeddedResource Include="wwwroot\**\*" LogicalName="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" />
+              <EmbeddedResource Include="wwwroot.zip" LogicalName="wwwroot.zip" />
             </ItemGroup>
           </Project>
           '@ | Set-Content "$hostDir/LabToolsPortable.csproj"
@@ -80,6 +83,7 @@ jobs:
           using System;
           using System.Drawing;
           using System.IO;
+          using System.IO.Compression;
           using System.Reflection;
           using System.Windows.Forms;
           using Microsoft.Web.WebView2.Core;
@@ -153,18 +157,11 @@ jobs:
                       Directory.CreateDirectory(targetRoot);
 
                       var asm = Assembly.GetExecutingAssembly();
-                      const string prefix = "wwwroot/";
-                      foreach (var res in asm.GetManifestResourceNames())
-                      {
-                          if (!res.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-                          string rel = res[prefix.Length..].Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-                          string filePath = Path.Combine(targetRoot, rel);
-                          Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
-                          using var s = asm.GetManifestResourceStream(res);
-                          if (s == null) continue;
-                          using var fs = File.Create(filePath);
-                          s.CopyTo(fs);
-                      }
+                      using var stream = asm.GetManifestResourceStream("wwwroot.zip");
+                      if (stream == null) return;
+
+                      using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+                      archive.ExtractToDirectory(targetRoot, overwriteFiles: true);
                   }
               }
           }
@@ -173,7 +170,8 @@ jobs:
       - name: Publish single-file portable Windows EXE
         shell: pwsh
         run: |
-          dotnet publish portable-host/LabToolsPortable.csproj -c Release -r win-x64 -o release-portable
+          dotnet publish portable-host/LabToolsPortable.csproj -c Release -r win-x64 --no-self-contained -o release-portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-Item "release-portable/LabTools-v4.0-Portable.exe"
           $mb = [math]::Round($exe.Length / 1MB, 2)
           Write-Host "Built single-file portable EXE: $($exe.Name) ($mb MB)"
