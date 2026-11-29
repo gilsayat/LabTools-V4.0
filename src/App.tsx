@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { HelpCircle } from 'lucide-react';
+import { HelpCircle, Minus, X } from 'lucide-react';
 import {
   AppConfig,
   CabinOrderInfo,
@@ -55,6 +55,13 @@ const IMAGE_EXT_REGEX = /\.(jpe?g|png|bmp|gif|tiff?|webp)$/i;
 const ORDER_SEARCH_REGEX = /^\d{7,8}$/;
 const CABIN_SEARCH_REGEX = /^\d{4,5}$/;
 const EXACT_PHOTO_REGEX = /^[pP]\d{6,12}$/;
+
+function postDesktopCommand(cmd: 'drag' | 'minimize' | 'close') {
+  const w = window as unknown as {
+    chrome?: { webview?: { postMessage: (msg: string) => void } };
+  };
+  w.chrome?.webview?.postMessage(cmd);
+}
 
 interface BorderQueueState {
   items: FileItem[];
@@ -1615,39 +1622,60 @@ export default function App() {
   };
 
   const activeBorderPhoto = borderQueue ? borderQueue.items[borderQueue.index] : null;
+  const isDesktopHost =
+    typeof window !== 'undefined' && window.location.hostname === 'labtools.local';
 
   return (
     <div
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      className="min-h-screen w-full flex items-center justify-center p-2 sm:p-4 transition-colors duration-200"
+      className={
+        isDesktopHost
+          ? 'h-screen w-screen overflow-hidden flex flex-col transition-colors duration-200'
+          : 'min-h-screen w-full flex items-center justify-center p-2 sm:p-4 transition-colors duration-200'
+      }
       style={{
-        backgroundColor: config.IsDarkModePreference ? '#181A1E' : '#DCE0E8',
+        backgroundColor: isDesktopHost
+          ? palette.darkBackground
+          : config.IsDarkModePreference
+          ? '#181A1E'
+          : '#DCE0E8',
       }}
     >
       {showSplash && <SplashOverlay onDone={() => setShowSplash(false)} />}
 
-      {/* Main LabTools Desktop Window Frame */}
+      {/* Main LabTools Workspace Shell */}
       <div
-        className={`w-full max-w-[960px] rounded-[10px] border shadow-2xl overflow-hidden flex flex-col transition-colors duration-200 ${
-          isDragOver ? 'ring-2 ring-[#1884F7]' : ''
-        }`}
+        className={
+          isDesktopHost
+            ? `w-full h-full border overflow-hidden flex flex-col transition-colors duration-200 ${
+                isDragOver ? 'ring-2 ring-inset ring-[#1884F7]' : ''
+              }`
+            : `w-full max-w-[960px] md:h-[788px] rounded-[10px] border shadow-2xl overflow-hidden flex flex-col transition-colors duration-200 ${
+                isDragOver ? 'ring-2 ring-[#1884F7]' : ''
+              }`
+        }
         style={{
           backgroundColor: palette.darkBackground,
           borderColor: palette.cardBorderColor,
           color: palette.textPrimary,
         }}
       >
-        {/* 1. PROMINENT TITLE BAR (APP NAME + SUPER-VISIBLE CURRENT VOYAGE) */}
+        {/* 1. REAL TITLE BAR (APP NAME + BIG BOLD CENTERED VOYAGE DATE + WINDOW CONTROLS) */}
         <header
-          className="h-[38px] px-3.5 flex items-center justify-between gap-2 select-none border-b"
+          onMouseDown={(e) => {
+            if (isDesktopHost && e.button === 0) {
+              postDesktopCommand('drag');
+            }
+          }}
+          className="relative h-[38px] pl-3.5 pr-1 flex items-center justify-between gap-2 select-none border-b shrink-0"
           style={{
             backgroundColor: palette.winBarBg,
             borderColor: palette.cardBorderColor,
           }}
         >
-          <div className="flex items-center gap-2 min-w-[130px]">
+          <div className="flex items-center gap-2 z-10 pointer-events-none">
             <img
               src="/labtools_icon.ico"
               alt="LabTools"
@@ -1662,19 +1690,47 @@ export default function App() {
           </div>
 
           <div
-            className="text-[18px] font-extrabold tracking-[0.08em] uppercase text-center whitespace-nowrap"
+            className="absolute left-1/2 -translate-x-1/2 text-[21px] leading-none font-black tracking-[0.10em] uppercase text-center whitespace-nowrap pointer-events-none"
             style={{ color: palette.textAccentHeader }}
             title="Active Cruise / Voyage Code"
           >
             {config.CurrentVoyage}
           </div>
 
-          <div className="min-w-[130px] hidden sm:block" aria-hidden="true" />
+          {isDesktopHost ? (
+            <div
+              className="flex items-center h-full z-10"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => postDesktopCommand('minimize')}
+                title="Minimize"
+                aria-label="Minimize window"
+                className="w-[40px] h-full flex items-center justify-center transition-colors hover:bg-white/10 cursor-pointer"
+                style={{ color: palette.textSecondary }}
+              >
+                <Minus size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => postDesktopCommand('close')}
+                title="Close"
+                aria-label="Close window"
+                className="w-[42px] h-full flex items-center justify-center transition-colors hover:bg-[#E81123] hover:text-white cursor-pointer"
+                style={{ color: palette.textSecondary }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          ) : (
+            <div className="w-[82px] hidden sm:block" aria-hidden="true" />
+          )}
         </header>
 
-        {/* 2. ACTION HEADER BAR (THEME TOGGLE + INSTALL / HELP / HISTORY / SETTINGS) */}
+        {/* 2. ACTION HEADER BAR (THEME TOGGLE + HELP / HISTORY / SETTINGS) */}
         <nav
-          className="min-h-[42px] px-3.5 py-1 flex items-center justify-between gap-2 select-none border-b"
+          className="h-[40px] px-3.5 flex items-center justify-between gap-2 select-none border-b shrink-0"
           style={{
             backgroundColor: palette.navBarBg,
             borderColor: palette.cardBorderColor,
@@ -1699,12 +1755,12 @@ export default function App() {
           </div>
 
           <div className="flex items-center justify-end gap-2 shrink-0">
-            <PWAInstallButton palette={palette} compact />
+            {!isDesktopHost && <PWAInstallButton palette={palette} compact />}
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
               title="First-Time Operator Help Guide (F1)"
-              className="inline-flex items-center gap-1.5 px-2.5 h-[30px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 h-[28px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
               style={{
                 backgroundColor: palette.secondaryBackground,
                 borderColor: palette.cardBorderColor,
@@ -1718,7 +1774,7 @@ export default function App() {
               type="button"
               onClick={() => setHistoryOpen(true)}
               title="Voyage Order History (Ctrl+H)"
-              className="px-3 h-[30px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              className="px-3 h-[28px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
               style={{
                 backgroundColor: palette.secondaryBackground,
                 borderColor: palette.cardBorderColor,
@@ -1730,7 +1786,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="px-3 h-[30px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              className="px-3 h-[28px] rounded-[6px] border text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap"
               style={{
                 backgroundColor: palette.secondaryBackground,
                 borderColor: palette.cardBorderColor,
@@ -1742,14 +1798,14 @@ export default function App() {
           </div>
         </nav>
 
-        {/* 3. MAIN WORKSPACE: 3-CARD LEFT COLUMN + 4-CARD RIGHT COLUMN (SIDE-BY-SIDE FROM MD/768PX) */}
-        <main className="p-3 grid grid-cols-1 md:grid-cols-[minmax(0,1.82fr)_minmax(265px,1fr)] gap-3">
+        {/* 2. MAIN WORKSPACE: 3-CARD LEFT COLUMN + 4-CARD RIGHT COLUMN (FITTED TO 960x760) */}
+        <main className="flex-1 min-h-0 p-2.5 grid grid-cols-1 md:grid-cols-[minmax(0,1.82fr)_minmax(265px,1fr)] gap-2.5">
           {/* LEFT COLUMN */}
-          <div className="flex flex-col gap-3 min-w-0">
+          <div className="flex flex-col gap-2.5 min-w-0 min-h-0">
             {/* CARD 1: SEARCH & PHOTO QUEUE */}
-            <LabCard title="SEARCH & PHOTO QUEUE" palette={palette}>
+            <LabCard title="SEARCH & PHOTO QUEUE" palette={palette} className="flex-1 min-h-0">
               {/* Row 1: Expanded Search Input (Auto-Scroll Left) + Balanced Find & Clear All */}
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 mb-2">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 mb-1.5 shrink-0">
                 <input
                   ref={searchInputRef}
                   type="text"
@@ -1806,11 +1862,11 @@ export default function App() {
               </div>
 
               {/* Row 2: 3 Utility Buttons */}
-              <div className="grid grid-cols-3 gap-2 mb-2.5">
+              <div className="grid grid-cols-3 gap-2 mb-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => filePickerRef.current?.click()}
-                  className="h-[32px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  className="h-[30px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1834,7 +1890,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setImportModalOpen(true)}
-                  className="h-[32px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  className="h-[30px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1847,7 +1903,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleCheckOrderIds}
-                  className="h-[32px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
+                  className="h-[30px] rounded-[5px] border text-[11.5px] font-bold cursor-pointer truncate px-2"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1859,9 +1915,9 @@ export default function App() {
               </div>
 
               {/* Row 3: Checked File List + Select/Unselect/Count Sidebar */}
-              <div className="grid grid-cols-1 sm:grid-cols-[1fr_132px] gap-2.5">
+              <div className="flex-1 min-h-[168px] grid grid-cols-1 sm:grid-cols-[1fr_132px] gap-2.5">
                 <div
-                  className="h-[228px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                  className="h-full min-h-[168px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -1980,7 +2036,7 @@ export default function App() {
               </div>
 
               {/* Real-Time Loading Bar */}
-              <div className="h-[8px] mt-2">
+              <div className="h-[6px] mt-1.5 shrink-0">
                 {progress.visible && (
                   <div
                     className="w-full h-full rounded overflow-hidden"
@@ -1999,7 +2055,7 @@ export default function App() {
             </LabCard>
 
             {/* CARD 2: PRINT DISPATCH */}
-            <LabCard title="PRINT DISPATCH" palette={palette}>
+            <LabCard title="PRINT DISPATCH" palette={palette} className="shrink-0">
               <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] lg:grid-cols-[minmax(0,1fr)_206px] gap-2.5 lg:gap-3 items-stretch">
                 <div className="flex flex-col gap-1.5 min-w-0">
                   {/* Machine + Status */}
@@ -2152,7 +2208,7 @@ export default function App() {
             </LabCard>
 
             {/* CARD 3: USB TRANSFER & CANVAS ORDER STUDIO */}
-            <LabCard title="USB TRANSFER & CANVAS ORDER STUDIO" palette={palette}>
+            <LabCard title="USB TRANSFER & CANVAS ORDER STUDIO" palette={palette} className="shrink-0">
               {/* Top Half: USB & Downloads Transfer */}
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <label className="text-[12px] font-bold">USB:</label>
@@ -2166,7 +2222,7 @@ export default function App() {
                     }
                   }}
                   maxLength={2}
-                  className="w-[48px] h-[26px] px-1.5 rounded border text-[12.5px] font-bold text-center outline-none"
+                  className="w-[48px] h-[25px] px-1.5 rounded border text-[12.5px] font-bold text-center outline-none"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -2180,7 +2236,7 @@ export default function App() {
                   value={cabinNumber}
                   onChange={(e) => setCabinNumber(e.target.value)}
                   placeholder="e.g. 7204"
-                  className="w-[74px] lg:w-[104px] h-[26px] px-1.5 lg:px-2 rounded border text-[12.5px] text-center outline-none shrink-0"
+                  className="w-[74px] lg:w-[104px] h-[25px] px-1.5 lg:px-2 rounded border text-[12.5px] text-center outline-none shrink-0"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
@@ -2192,7 +2248,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCopyToUsb}
-                    className="h-[31px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
+                    className="h-[29px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
                     style={{ backgroundColor: palette.accentBlue }}
                   >
                     Copy To USB
@@ -2200,7 +2256,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCopyToDownloads}
-                    className="h-[31px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
+                    className="h-[29px] px-1.5 rounded-[5px] text-[11.5px] lg:text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
                     style={{ backgroundColor: palette.accentBlue }}
                   >
                     Copy To DL
@@ -2210,28 +2266,28 @@ export default function App() {
 
               {/* Subtle Divider */}
               <div
-                className="my-2.5 h-[1px] w-full"
+                className="my-2 h-[1px] w-full"
                 style={{ backgroundColor: palette.cardBorderColor }}
               />
 
               {/* Bottom Half: Canvas Order Studio */}
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1.5">
                 {/* Prominent Enlarged NEXT CANVAS NO. Readout Strip */}
                 <div
-                  className="px-3 py-1.5 rounded-[5px] border flex items-center justify-between gap-2"
+                  className="px-3 py-1 rounded-[5px] border flex items-center justify-between gap-2"
                   style={{
                     backgroundColor: palette.secondaryBackground,
                     borderColor: palette.cardBorderColor,
                   }}
                 >
                   <span
-                    className="text-[12.5px] font-extrabold uppercase tracking-[0.06em]"
+                    className="text-[12px] font-extrabold uppercase tracking-[0.06em]"
                     style={{ color: palette.textSecondary }}
                   >
                     NEXT CANVAS NO.
                   </span>
                   <span
-                    className="text-[20px] leading-none font-extrabold font-mono tabular-nums tracking-[0.06em]"
+                    className="text-[19px] leading-none font-extrabold font-mono tabular-nums tracking-[0.06em]"
                     style={{ color: palette.canvasHeaderText }}
                   >
                     {String(nextCanvasNumber).padStart(3, '0')}
@@ -2310,10 +2366,10 @@ export default function App() {
           </div>
 
           {/* RIGHT COLUMN — 4 STACKED CARDS */}
-          <div className="flex flex-col gap-3 min-w-0">
+          <div className="flex flex-col gap-2.5 min-w-0 min-h-0">
             {/* R1: LIVE PREVIEW */}
-            <LabCard title="LIVE PREVIEW" palette={palette}>
-              <div className="w-full h-[202px] rounded-[5px] bg-[#121316] flex items-center justify-center overflow-hidden relative">
+            <LabCard title="LIVE PREVIEW" palette={palette} className="shrink-0">
+              <div className="w-full h-[182px] rounded-[5px] bg-[#121316] flex items-center justify-center overflow-hidden relative">
                 {previewUrl ? (
                   <>
                     <img
@@ -2334,9 +2390,9 @@ export default function App() {
             </LabCard>
 
             {/* R2: DIGITAL ORDER MONITOR */}
-            <LabCard title="DIGITAL ORDER MONITOR" palette={palette}>
+            <LabCard title="DIGITAL ORDER MONITOR" palette={palette} className="shrink-0">
               <div
-                className={`h-[34px] flex items-center justify-center text-[13.5px] font-bold transition-opacity ${
+                className={`h-[26px] flex items-center justify-center text-[13px] font-bold transition-opacity ${
                   isFlashingOrder ? 'animate-pulse' : ''
                 }`}
                 style={{
@@ -2350,9 +2406,9 @@ export default function App() {
             </LabCard>
 
             {/* R3: CABIN ORDERS */}
-            <LabCard title={cabinOrdersTitle} palette={palette}>
+            <LabCard title={cabinOrdersTitle} palette={palette} className="flex-1 min-h-0">
               <div
-                className="h-[138px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                className="flex-1 min-h-[118px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
                 style={{
                   backgroundColor: palette.secondaryBackground,
                   borderColor: palette.cardBorderColor,
@@ -2409,9 +2465,10 @@ export default function App() {
             <LabCard
               title={`HUBAPP CANVAS ORDERS (${hubCanvasOrders.length})`}
               palette={palette}
+              className="flex-1 min-h-0"
             >
               <div
-                className="h-[144px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
+                className="flex-1 min-h-[124px] overflow-y-auto rounded-[5px] border lab-scroll select-none"
                 style={{
                   backgroundColor: palette.secondaryBackground,
                   borderColor: palette.cardBorderColor,
@@ -2492,9 +2549,9 @@ export default function App() {
           </div>
         </main>
 
-        {/* 4. UNIFIED BOTTOM STATUS BAR */}
+        {/* 3. UNIFIED BOTTOM STATUS BAR */}
         <footer
-          className="h-[34px] px-4 flex items-center justify-between gap-3 border-t text-[12px] font-bold select-none"
+          className="h-[30px] px-3.5 flex items-center justify-between gap-3 border-t text-[11.5px] font-bold select-none shrink-0"
           style={{
             backgroundColor: palette.navBarBg,
             borderColor: palette.cardBorderColor,

@@ -25,13 +25,13 @@ export const LabCard: React.FC<LabCardProps> = ({
     >
       {title && (
         <div
-          className="px-3.5 pt-2 pb-1 text-[11px] font-bold tracking-[0.04em] uppercase select-none"
+          className="px-3 pt-1.5 pb-0.5 text-[11px] font-bold tracking-[0.04em] uppercase select-none shrink-0"
           style={{ color: palette.textAccentHeader }}
         >
           {title}
         </div>
       )}
-      <div className="px-3.5 pb-3 pt-1 flex-1 flex flex-col min-h-0">{children}</div>
+      <div className="px-3 pb-2.5 pt-1 flex-1 flex flex-col min-h-0">{children}</div>
     </section>
   );
 };

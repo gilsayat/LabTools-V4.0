@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>LabTools-v4.0-Portable</AssemblyName>
+    <RootNamespace>LabTools</RootNamespace>
+    <Product>LabTools v4.0</Product>
+    <Company>Gil Sayat</Company>
+    <Authors>Gil Sayat</Authors>
+    <Version>4.0.0</Version>
+    <FileVersion>4.0.0.0</FileVersion>
+    <ApplicationIcon>..\public\labtools_icon.ico</ApplicationIcon>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\public\gil-portrait.jpg" LogicalName="LabTools.gil_portrait.jpg" />
+  </ItemGroup>
+</Project>

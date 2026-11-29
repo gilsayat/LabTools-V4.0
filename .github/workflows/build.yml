@@ -13,168 +13,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies & build optimized web bundle
-        shell: pwsh
-        run: |
-          if (Test-Path package-lock.json) { npm ci } else { npm install }
-          npm run build
-
-      - name: Setup .NET 8 SDK (WebView2 Portable Host)
+      - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
-      - name: Generate lightweight single-file WebView2 portable host
+      - name: Publish native single-file portable Windows EXE
         shell: pwsh
         run: |
-          $hostDir = "portable-host"
-          if (Test-Path $hostDir) { Remove-Item -Recurse -Force $hostDir }
-          New-Item -ItemType Directory -Force -Path "$hostDir/wwwroot" | Out-Null
-
-          # Copy only runtime web assets needed inside the desktop EXE
-          Copy-Item -Recurse -Force "dist/*" "$hostDir/wwwroot/"
-          Remove-Item -Force -ErrorAction SilentlyContinue `
-            "$hostDir/wwwroot/pwa-*.png", `
-            "$hostDir/wwwroot/apple-touch-icon.png", `
-            "$hostDir/wwwroot/sw.js", `
-            "$hostDir/wwwroot/registerSW.js", `
-            "$hostDir/wwwroot/manifest.webmanifest", `
-            "$hostDir/wwwroot/workbox-*.js"
-
-          # Compress web bundle into a single embedded ZIP to keep portable EXE well under 5 MB
-          Compress-Archive -Path "$hostDir/wwwroot/*" -DestinationPath "$hostDir/wwwroot.zip" -CompressionLevel Optimal -Force
-          Remove-Item -Recurse -Force "$hostDir/wwwroot"
-
-          Copy-Item -Force "public/labtools_icon.ico" "$hostDir/labtools_icon.ico"
-
-          @'
-          <Project Sdk="Microsoft.NET.Sdk">
-            <PropertyGroup>
-              <OutputType>WinExe</OutputType>
-              <TargetFramework>net8.0-windows</TargetFramework>
-              <UseWindowsForms>true</UseWindowsForms>
-              <ImplicitUsings>enable</ImplicitUsings>
-              <Nullable>enable</Nullable>
-              <AssemblyName>LabTools-v4.0-Portable</AssemblyName>
-              <Product>LabTools v4.0</Product>
-              <Version>4.0.0</Version>
-              <FileVersion>4.0.0.0</FileVersion>
-              <ApplicationIcon>labtools_icon.ico</ApplicationIcon>
-              <PublishSingleFile>true</PublishSingleFile>
-              <SelfContained>false</SelfContained>
-              <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-              <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
-              <DebugType>none</DebugType>
-              <DebugSymbols>false</DebugSymbols>
-            </PropertyGroup>
-            <ItemGroup>
-              <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-              <EmbeddedResource Include="wwwroot.zip" LogicalName="wwwroot.zip" />
-            </ItemGroup>
-          </Project>
-          '@ | Set-Content "$hostDir/LabToolsPortable.csproj"
-
-          @'
-          using System;
-          using System.Drawing;
-          using System.IO;
-          using System.IO.Compression;
-          using System.Reflection;
-          using System.Windows.Forms;
-          using Microsoft.Web.WebView2.Core;
-          using Microsoft.Web.WebView2.WinForms;
-
-          namespace LabToolsPortable
-          {
-              internal static class Program
-              {
-                  [STAThread]
-                  static void Main()
-                  {
-                      ApplicationConfiguration.Initialize();
-                      string cacheRoot = Path.Combine(
-                          Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                          "LabTools_v4_0_Portable"
-                      );
-                      string wwwDir = Path.Combine(cacheRoot, "wwwroot");
-                      ExtractEmbeddedWebBundle(wwwDir);
-
-                      var form = new Form
-                      {
-                          Text = "LabTools v4.0",
-                          Width = 1020,
-                          Height = 820,
-                          MinimumSize = new Size(780, 680),
-                          StartPosition = FormStartPosition.CenterScreen,
-                          BackColor = Color.FromArgb(24, 26, 30),
-                      };
-
-                      try
-                      {
-                          form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                      }
-                      catch
-                      {
-                          // fallback to default icon
-                      }
-
-                      var webView = new WebView2 { Dock = DockStyle.Fill };
-                      form.Controls.Add(webView);
-
-                      form.Load += async (_, _) =>
-                      {
-                          var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(cacheRoot, "wv2"));
-                          await webView.EnsureCoreWebView2Async(env);
-                          webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                          webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                          webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                              "labtools.local",
-                              wwwDir,
-                              CoreWebView2HostResourceAccessKind.Allow
-                          );
-                          webView.CoreWebView2.DocumentTitleChanged += (_, _) =>
-                          {
-                              if (!string.IsNullOrWhiteSpace(webView.CoreWebView2.DocumentTitle))
-                                  form.Text = webView.CoreWebView2.DocumentTitle;
-                          };
-                          webView.Source = new Uri("https://labtools.local/index.html");
-                      };
-
-                      Application.Run(form);
-                  }
-
-                  private static void ExtractEmbeddedWebBundle(string targetRoot)
-                  {
-                      if (Directory.Exists(targetRoot))
-                      {
-                          try { Directory.Delete(targetRoot, true); } catch { }
-                      }
-                      Directory.CreateDirectory(targetRoot);
-
-                      var asm = Assembly.GetExecutingAssembly();
-                      using var stream = asm.GetManifestResourceStream("wwwroot.zip");
-                      if (stream == null) return;
-
-                      using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
-                      archive.ExtractToDirectory(targetRoot, overwriteFiles: true);
-                  }
-              }
-          }
-          '@ | Set-Content "$hostDir/Program.cs"
-
-      - name: Publish single-file portable Windows EXE
-        shell: pwsh
-        run: |
-          dotnet publish portable-host/LabToolsPortable.csproj -c Release -r win-x64 --no-self-contained -o release-portable
+          dotnet publish desktop-app/LabTools.csproj -c Release -r win-x64 --no-self-contained -o release-portable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-Item "release-portable/LabTools-v4.0-Portable.exe"
           $mb = [math]::Round($exe.Length / 1MB, 2)
-          Write-Host "Built single-file portable EXE: $($exe.Name) ($mb MB)"
+          Write-Host "Built native single-file portable EXE: $($exe.Name) ($mb MB)"
           Get-ChildItem release-portable
 
       - name: Upload Single-File Portable EXE Artifact
