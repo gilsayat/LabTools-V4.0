@@ -29,6 +29,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="..\dist\**\*" LogicalName="LabTools.wwwroot.%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\dist\**\*" Exclude="..\dist\assets\aistudio\**\*" LogicalName="LabTools.wwwroot.%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -17,12 +17,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
       - name: Install frontend dependencies & build single-file UI bundle
         shell: pwsh
         run: |
-          npm ci
+          npm install --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:DESKTOP_SINGLEFILE = "1"
           npm run build
