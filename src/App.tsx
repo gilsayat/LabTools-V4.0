@@ -2272,23 +2272,21 @@ export default function App() {
 
               {/* Bottom Half: Canvas Order Studio */}
               <div className="flex flex-col gap-1.5">
-                {/* Prominent Enlarged NEXT CANVAS NO. Readout Strip */}
-                <div
-                  className="px-3 py-1 rounded-[5px] border flex items-center justify-between gap-2"
-                  style={{
-                    backgroundColor: palette.secondaryBackground,
-                    borderColor: palette.cardBorderColor,
-                  }}
-                >
+                {/* Left-Aligned Inline NEXT CANVAS NO. Readout */}
+                <div className="flex items-center gap-2.5 py-0.5">
                   <span
-                    className="text-[12px] font-extrabold uppercase tracking-[0.06em]"
+                    className="text-[11.5px] font-extrabold uppercase tracking-[0.06em]"
                     style={{ color: palette.textSecondary }}
                   >
                     NEXT CANVAS NO.
                   </span>
                   <span
-                    className="text-[19px] leading-none font-extrabold font-mono tabular-nums tracking-[0.06em]"
-                    style={{ color: palette.canvasHeaderText }}
+                    className="px-2.5 py-0.5 rounded-[6px] border text-[17px] leading-tight font-extrabold font-mono tabular-nums tracking-[0.06em]"
+                    style={{
+                      backgroundColor: palette.secondaryBackground,
+                      borderColor: palette.cardBorderColor,
+                      color: palette.canvasHeaderText,
+                    }}
                   >
                     {String(nextCanvasNumber).padStart(3, '0')}
                   </span>

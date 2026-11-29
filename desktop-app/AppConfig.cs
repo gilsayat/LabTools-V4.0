@@ -1,8 +1,12 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Collections.Generic;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Win32;
 
 namespace LabTools
 {
@@ -23,27 +27,54 @@ namespace LabTools
         public bool IsDual { get; set; } = false;
     }
 
-    public class AppConfig
+    public class PcWorkstationProfile
     {
-        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNameCaseInsensitive = true
-        };
+        public bool HybridShip { get; set; } = false;
+        public string SelectedMachine { get; set; } = "Machine C";
+        public string UsbDrive { get; set; } = "D";
+        public bool IsDarkMode { get; set; } = true;
 
-        private static readonly object SyncLock = new object();
-
-        public string MasterSyncFolder { get; set; } = @"Z:\PhotoLab\EHM\GIL";
+        // Per-PC local folder paths (used until a global Folder Sync is triggered)
+        public bool HasLocalFolderOverrides { get; set; } = false;
+        public long AppliedFolderSyncVersion { get; set; } = 0;
         public string PrintedFolder { get; set; } = @"Z:\Printed";
         public string OrdersFolder { get; set; } = @"Z:\PixelsOrder\Processed";
         public string DownloadsFolder { get; set; } = @"C:\Downloads";
-        public string ToPrintFolder { get; set; } = @"Z:\ToPrint";
         public string BorderedPrintsFolder { get; set; } = @"Z:\PixelsOrder\Prints";
         public string PrintshopFolder { get; set; } = @"Z:\PhotoLab\Printshop";
         public string HubAppCanvasFolder { get; set; } = @"Z:\PixelsOrder\HubAppCanvas";
         public string CopyrightFolder { get; set; } = @"Z:\PhotoLab\Misc";
         public string CCFolder { get; set; } = @"Z:\CC";
         public string DestinationForWhiteImages { get; set; } = @"Z:\WhiteImages";
+        public string ToPrintFolder { get; set; } = @"Z:\ToPrint";
+        public string MachineA { get; set; } = @"Z:\MachineA";
+        public string MachineB { get; set; } = @"Z:\MachineB";
+        public string MachineC { get; set; } = @"Z:\MachineC";
+        public string MachineD { get; set; } = @"Z:\MachineD";
+    }
+
+    public class AppConfig
+    {
+        private static readonly object syncLock = new object();
+        private static readonly JsonSerializerOptions IndentedJsonOptions = new JsonSerializerOptions { WriteIndented = true };
+
+        private const string RegistryKeyPath = @"SOFTWARE\LabTools";
+        public const string DefaultMasterSyncFolder = @"Z:\PhotoLab\EHM\GIL";
+        public const string MasterSyncFileName = "ActiveVoyage.txt";
+
+        // ========================================================================
+        // SHARED GLOBAL PROPERTIES (Stored in Master Sync File)
+        // ========================================================================
+        public string PrintedFolder { get; set; } = @"Z:\Printed";
+        public string OrdersFolder { get; set; } = @"Z:\PixelsOrder\Processed";
+        public string DownloadsFolder { get; set; } = @"C:\Downloads";
+        public string BorderedPrintsFolder { get; set; } = @"Z:\PixelsOrder\Prints";
+        public string PrintshopFolder { get; set; } = @"Z:\PhotoLab\Printshop";
+        public string HubAppCanvasFolder { get; set; } = @"Z:\PixelsOrder\HubAppCanvas";
+        public string CopyrightFolder { get; set; } = @"Z:\PhotoLab\Misc";
+        public string CCFolder { get; set; } = @"Z:\CC";
+        public string DestinationForWhiteImages { get; set; } = @"Z:\WhiteImages";
+        public string ToPrintFolder { get; set; } = @"Z:\ToPrint";
         public string MachineA { get; set; } = @"Z:\MachineA";
         public string MachineB { get; set; } = @"Z:\MachineB";
         public string MachineC { get; set; } = @"Z:\MachineC";
@@ -53,424 +84,532 @@ namespace LabTools
         public int LastOrderId { get; set; } = 6000000;
         public long FolderSyncVersion { get; set; } = 1;
 
-        public bool HybridShip { get; set; } = false;
-        public string SelectedMachine { get; set; } = "Machine C";
-        public string UsbDrive { get; set; } = "D";
-        public bool IsDarkModePreference { get; set; } = true;
-
-        public List<string> MediaSizes { get; set; } = new List<string>(MainForm.DefaultMediaSizes);
+        public List<string> MediaSizes { get; set; } = new List<string>();
         public List<MediaSizeRule> MediaSizeRules { get; set; } = new List<MediaSizeRule>();
         public List<CustomTemplateRecord> CustomTemplates { get; set; } = new List<CustomTemplateRecord>();
+        public Dictionary<string, PcWorkstationProfile> Workstations { get; set; } = new Dictionary<string, PcWorkstationProfile>(StringComparer.OrdinalIgnoreCase);
 
-        private static string GetLocalConfigPath()
+        // ========================================================================
+        // PER-PC RUNTIME PROPERTIES (Not overwritten by other PCs)
+        // ========================================================================
+        [JsonIgnore]
+        public string MasterSyncFolder { get; set; } = DefaultMasterSyncFolder;
+
+        [JsonIgnore]
+        public bool HybridShip { get; set; } = false;
+
+        [JsonIgnore]
+        public string SelectedMachine { get; set; } = "Machine C";
+
+        [JsonIgnore]
+        public string UsbDrive { get; set; } = "D";
+
+        [JsonIgnore]
+        public bool IsDarkModePreference { get; set; } = true;
+
+        private static string CurrentPcName => string.IsNullOrWhiteSpace(Environment.MachineName) ? "DEFAULT_PC" : Environment.MachineName.Trim();
+
+        // ========================================================================
+        // REGISTRY & SUPER-HIDDEN MASTER FILE HELPERS
+        // ========================================================================
+        public static string GetLocalMasterSyncPathFromRegistry()
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LabTools"
-            );
-            Directory.CreateDirectory(dir);
-            return Path.Combine(dir, "config.json");
-        }
-
-        private static string? FindExistingLocalConfigPath()
-        {
-            string primary = GetLocalConfigPath();
-            if (File.Exists(primary)) return primary;
-
             try
             {
-                string dir = Path.GetDirectoryName(primary)!;
-                if (Directory.Exists(dir))
+                using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
+                if (key != null)
                 {
-                    foreach (string f in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly))
-                    {
-                        try
-                        {
-                            string text = Program.SafeReadAllText(f);
-                            if (text.Contains("MasterSyncFolder", StringComparison.OrdinalIgnoreCase) ||
-                                text.Contains("CurrentVoyage", StringComparison.OrdinalIgnoreCase))
-                            {
-                                return f;
-                            }
-                        }
-                        catch { }
-                    }
+                    string? saved = key.GetValue("MasterSyncFolder") as string;
+                    if (!string.IsNullOrWhiteSpace(saved))
+                        return saved.Trim();
                 }
             }
             catch { }
-
-            try
-            {
-                string exeDir = AppContext.BaseDirectory;
-                string portableLocal = Path.Combine(exeDir, "config.json");
-                if (File.Exists(portableLocal)) return portableLocal;
-            }
-            catch { }
-
-            return null;
+            return DefaultMasterSyncFolder;
         }
 
-        public static string ResolveMasterDirectoryPath(string? configuredPath)
+        public static void SetLocalMasterSyncPathInRegistry(string folderOrFilePath)
         {
-            string raw = string.IsNullOrWhiteSpace(configuredPath) ? @"Z:\PhotoLab\EHM\GIL" : configuredPath.Trim();
             try
             {
-                if (File.Exists(raw))
-                {
-                    return Path.GetDirectoryName(raw) ?? @"Z:\PhotoLab\EHM\GIL";
-                }
-                if (Directory.Exists(raw))
-                {
-                    return raw;
-                }
-                if (Path.HasExtension(raw))
-                {
-                    return Path.GetDirectoryName(raw) ?? @"Z:\PhotoLab\EHM\GIL";
-                }
+                using var key = Registry.CurrentUser.CreateSubKey(RegistryKeyPath);
+                key?.SetValue("MasterSyncFolder", (folderOrFilePath ?? DefaultMasterSyncFolder).Trim());
             }
             catch { }
-            return raw;
         }
 
-        public static string ResolveMasterFilePath(string? configuredPath)
+        public static string ResolveMasterFilePath(string? folderOrFilePath)
         {
-            string raw = string.IsNullOrWhiteSpace(configuredPath) ? @"Z:\PhotoLab\EHM\GIL" : configuredPath.Trim();
+            string raw = string.IsNullOrWhiteSpace(folderOrFilePath) ? DefaultMasterSyncFolder : folderOrFilePath.Trim();
             try
             {
-                if (File.Exists(raw))
+                if (raw.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+                    raw.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+                    raw.EndsWith(".sync", StringComparison.OrdinalIgnoreCase))
                 {
+                    string? dir = Path.GetDirectoryName(raw);
+                    if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
                     return raw;
                 }
-                if (!Directory.Exists(raw) && Path.HasExtension(raw))
-                {
-                    return raw;
-                }
-
-                string dir = raw;
-                if (Directory.Exists(dir))
-                {
-                    // Auto-discover the existing hidden or visible master sync file created by previous LabTools versions
-                    var candidates = new List<(string FilePath, bool IsHidden, DateTime LastWrite)>();
-                    foreach (string file in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly))
-                    {
-                        try
-                        {
-                            var fi = new FileInfo(file);
-                            if (fi.Length == 0 || fi.Length > 2 * 1024 * 1024) continue;
-                            string ext = fi.Extension.ToLowerInvariant();
-                            if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".xls" || ext == ".xlsx" || ext == ".exe" || ext == ".dll")
-                                continue;
-
-                            bool isHidden = (fi.Attributes & FileAttributes.Hidden) == FileAttributes.Hidden;
-                            string text = Program.SafeReadAllText(file).Trim();
-                            if (string.IsNullOrEmpty(text)) continue;
-
-                            if (text.StartsWith("{") &&
-                                (text.Contains("CurrentVoyage", StringComparison.OrdinalIgnoreCase) ||
-                                 text.Contains("LastOrderId", StringComparison.OrdinalIgnoreCase) ||
-                                 text.Contains("FolderSyncVersion", StringComparison.OrdinalIgnoreCase)))
-                            {
-                                candidates.Add((file, isHidden, fi.LastWriteTimeUtc));
-                            }
-                        }
-                        catch { }
-                    }
-
-                    if (candidates.Count > 0)
-                    {
-                        return candidates
-                            .OrderByDescending(c => c.IsHidden)
-                            .ThenByDescending(c => c.LastWrite)
-                            .First()
-                            .FilePath;
-                    }
-
-                    // Fallback check for legacy single-line voyage text file (hidden or visible)
-                    string[] legacyNames = { ".labtools_master.json", ".labtools_sync.json", "labtools_sync.json", "voyage.txt", "current_voyage.txt" };
-                    foreach (string name in legacyNames)
-                    {
-                        string candidate = Path.Combine(dir, name);
-                        if (File.Exists(candidate)) return candidate;
-                    }
-                }
-
-                return Path.Combine(dir, ".labtools_master.json");
+                Directory.CreateDirectory(raw);
+                return Path.Combine(raw, MasterSyncFileName);
             }
             catch
             {
-                return Path.Combine(@"Z:\PhotoLab\EHM\GIL", ".labtools_master.json");
+                return Path.Combine(DefaultMasterSyncFolder, MasterSyncFileName);
             }
         }
 
-        private static AppConfig? TryReadJsonFile(string path)
+        public static string ResolveMasterDirectoryPath(string? folderOrFilePath)
         {
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+            string filePath = ResolveMasterFilePath(folderOrFilePath);
+            return Path.GetDirectoryName(filePath) ?? DefaultMasterSyncFolder;
+        }
+
+        public static void ApplySuperHiddenAttributes(string filePath)
+        {
             try
             {
-                string raw = Program.SafeReadAllText(path).Trim();
-                if (string.IsNullOrEmpty(raw)) return null;
-
-                if (raw.StartsWith("{"))
+                if (File.Exists(filePath))
                 {
-                    return JsonSerializer.Deserialize<AppConfig>(raw, JsonOptions);
-                }
-
-                // Legacy single-line voyage file
-                string firstLine = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
-                if (!string.IsNullOrEmpty(firstLine))
-                {
-                    return new AppConfig { CurrentVoyage = firstLine };
+                    FileAttributes attrs = File.GetAttributes(filePath);
+                    File.SetAttributes(filePath, attrs | FileAttributes.Hidden | FileAttributes.System);
                 }
             }
             catch { }
-            return null;
         }
 
-        private static void SafeWriteHiddenMasterJson(string masterFile, AppConfig payload)
+        public static void ClearHiddenAttributesForWrite(string filePath)
         {
-            string? dir = Path.GetDirectoryName(masterFile);
-            if (!string.IsNullOrWhiteSpace(dir))
-                Directory.CreateDirectory(dir);
+            try
+            {
+                if (File.Exists(filePath))
+                {
+                    FileAttributes attrs = File.GetAttributes(filePath);
+                    File.SetAttributes(filePath, attrs & ~FileAttributes.Hidden & ~FileAttributes.System & ~FileAttributes.ReadOnly);
+                }
+            }
+            catch { }
+        }
 
-            if (File.Exists(masterFile))
+        private static void AtomicSaveMasterFile(string masterFilePath, string content)
+        {
+            string? dir = Path.GetDirectoryName(masterFilePath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+            string tempPath = masterFilePath + "." + CurrentPcName + ".tmp";
+            const int maxAttempts = 15;
+
+            for (int attempt = 1; ; attempt++)
             {
                 try
                 {
-                    var attrs = File.GetAttributes(masterFile);
-                    File.SetAttributes(masterFile, attrs & ~FileAttributes.ReadOnly & ~FileAttributes.Hidden);
+                    ClearHiddenAttributesForWrite(tempPath);
+                    File.WriteAllText(tempPath, content, Encoding.UTF8);
+                    ClearHiddenAttributesForWrite(masterFilePath);
+                    File.Move(tempPath, masterFilePath, overwrite: true);
+                    ApplySuperHiddenAttributes(masterFilePath);
+                    return;
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    Thread.Sleep(150);
+                }
+                catch (UnauthorizedAccessException) when (attempt < maxAttempts)
+                {
+                    ClearHiddenAttributesForWrite(masterFilePath);
+                    Thread.Sleep(150);
+                }
+            }
+        }
+
+        // ========================================================================
+        // ONE-FILE BRAIN LOADER (Line 1 = Voyage Code, Line 2+ = JSON Payload)
+        // ========================================================================
+        public static AppConfig Load()
+        {
+            lock (syncLock)
+            {
+                string masterFolderSetting = GetLocalMasterSyncPathFromRegistry();
+                string masterFilePath = ResolveMasterFilePath(masterFolderSetting);
+
+                AppConfig config = new AppConfig
+                {
+                    MasterSyncFolder = masterFolderSetting
+                };
+
+                bool loadedFromMaster = false;
+
+                try
+                {
+                    if (File.Exists(masterFilePath))
+                    {
+                        string rawText = Program.SafeReadAllText(masterFilePath);
+                        if (!string.IsNullOrWhiteSpace(rawText))
+                        {
+                            int firstBrace = rawText.IndexOf('{');
+                            if (firstBrace >= 0)
+                            {
+                                string headerPart = rawText.Substring(0, firstBrace).Trim();
+                                string jsonPart = rawText.Substring(firstBrace).Trim();
+
+                                var parsed = JsonSerializer.Deserialize<AppConfig>(jsonPart);
+                                if (parsed != null)
+                                {
+                                    config = parsed;
+                                    config.MasterSyncFolder = masterFolderSetting;
+                                    if (!string.IsNullOrWhiteSpace(headerPart))
+                                    {
+                                        string firstLine = headerPart.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                                        if (!string.IsNullOrWhiteSpace(firstLine))
+                                            config.CurrentVoyage = firstLine.ToUpperInvariant();
+                                    }
+                                    loadedFromMaster = true;
+                                }
+                            }
+                            else
+                            {
+                                // Legacy ActiveVoyage.txt with only the voyage string on line 1
+                                string firstLine = rawText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+                                if (!string.IsNullOrWhiteSpace(firstLine))
+                                {
+                                    config.CurrentVoyage = firstLine.ToUpperInvariant();
+                                }
+                            }
+                        }
+                        ApplySuperHiddenAttributes(masterFilePath);
+                    }
+                }
+                catch { }
+
+                // One-time seamless migration from legacy local files if present
+                bool migratedLegacyFiles = false;
+                try
+                {
+                    if (File.Exists("config.json"))
+                    {
+                        string legacyJson = File.ReadAllText("config.json");
+                        var legacyCfg = JsonSerializer.Deserialize<AppConfig>(legacyJson);
+                        if (legacyCfg != null && !loadedFromMaster)
+                        {
+                            string currentVoyageBackup = config.CurrentVoyage;
+                            config = legacyCfg;
+                            config.MasterSyncFolder = masterFolderSetting;
+                            if (!string.IsNullOrWhiteSpace(currentVoyageBackup))
+                                config.CurrentVoyage = currentVoyageBackup;
+                        }
+                        try { File.Delete("config.json"); } catch { }
+                        migratedLegacyFiles = true;
+                    }
+
+                    if (File.Exists("CustomTemplates.txt"))
+                    {
+                        foreach (var line in Program.SafeReadAllLines("CustomTemplates.txt"))
+                        {
+                            var parts = line.Split('|');
+                            if (parts.Length >= 3)
+                            {
+                                string tName = parts[0].Trim();
+                                string tPath = parts[1].Trim();
+                                bool tDual = parts[2].Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
+                                if (!string.IsNullOrEmpty(tName) && !config.CustomTemplates.Any(t => t.Name.Equals(tName, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    config.CustomTemplates.Add(new CustomTemplateRecord { Name = tName, Path = tPath, IsDual = tDual });
+                                }
+                            }
+                        }
+                        try { File.Delete("CustomTemplates.txt"); } catch { }
+                        migratedLegacyFiles = true;
+                    }
+
+                    if (File.Exists("HubAppCanvasFolder.txt")) { try { File.Delete("HubAppCanvasFolder.txt"); } catch { } }
+                    if (File.Exists("MediaSizes.txt")) { try { File.Delete("MediaSizes.txt"); } catch { } }
+                }
+                catch { }
+
+                if (config.MediaSizes == null || config.MediaSizes.Count == 0)
+                    config.MediaSizes = new List<string>(MainForm.DefaultMediaSizes);
+
+                if (config.MediaSizeRules == null)
+                    config.MediaSizeRules = new List<MediaSizeRule>();
+
+                if (config.CustomTemplates == null)
+                    config.CustomTemplates = new List<CustomTemplateRecord>();
+
+                if (config.Workstations == null)
+                    config.Workstations = new Dictionary<string, PcWorkstationProfile>(StringComparer.OrdinalIgnoreCase);
+                else if (!ReferenceEquals(config.Workstations.Comparer, StringComparer.OrdinalIgnoreCase))
+                    config.Workstations = new Dictionary<string, PcWorkstationProfile>(config.Workstations, StringComparer.OrdinalIgnoreCase);
+
+                // Apply Per-PC Profile for this workstation
+                if (config.Workstations.TryGetValue(CurrentPcName, out PcWorkstationProfile? pcProfile) && pcProfile != null)
+                {
+                    config.HybridShip = pcProfile.HybridShip;
+                    config.SelectedMachine = string.IsNullOrWhiteSpace(pcProfile.SelectedMachine) ? "Machine C" : pcProfile.SelectedMachine;
+                    config.UsbDrive = string.IsNullOrWhiteSpace(pcProfile.UsbDrive) ? "D" : pcProfile.UsbDrive;
+                    config.IsDarkModePreference = pcProfile.IsDarkMode;
+
+                    // Use local folder overrides only if this PC saved local paths AFTER the last global Sync button press
+                    if (pcProfile.HasLocalFolderOverrides && pcProfile.AppliedFolderSyncVersion >= config.FolderSyncVersion)
+                    {
+                        config.PrintedFolder = pcProfile.PrintedFolder;
+                        config.OrdersFolder = pcProfile.OrdersFolder;
+                        config.DownloadsFolder = pcProfile.DownloadsFolder;
+                        config.BorderedPrintsFolder = pcProfile.BorderedPrintsFolder;
+                        config.PrintshopFolder = pcProfile.PrintshopFolder;
+                        config.HubAppCanvasFolder = pcProfile.HubAppCanvasFolder;
+                        config.CopyrightFolder = pcProfile.CopyrightFolder;
+                        config.CCFolder = pcProfile.CCFolder;
+                        config.DestinationForWhiteImages = pcProfile.DestinationForWhiteImages;
+                        config.ToPrintFolder = pcProfile.ToPrintFolder;
+                        config.MachineA = pcProfile.MachineA;
+                        config.MachineB = pcProfile.MachineB;
+                        config.MachineC = pcProfile.MachineC;
+                        config.MachineD = pcProfile.MachineD;
+                    }
+                }
+
+                if (migratedLegacyFiles || !File.Exists(masterFilePath))
+                {
+                    config.Save(syncAllFoldersAcrossPcs: false);
+                }
+
+                return config;
+            }
+        }
+
+        // ========================================================================
+        // ONE-FILE BRAIN SAVER (Preserves Shared Folders unless Sync is Triggered)
+        // ========================================================================
+        public void Save(bool syncAllFoldersAcrossPcs = false)
+        {
+            lock (syncLock)
+            {
+                SetLocalMasterSyncPathInRegistry(this.MasterSyncFolder);
+                string masterFilePath = ResolveMasterFilePath(this.MasterSyncFolder);
+
+                try
+                {
+                    AppConfig? diskConfig = null;
+                    if (File.Exists(masterFilePath))
+                    {
+                        string rawText = Program.SafeReadAllText(masterFilePath);
+                        int firstBrace = rawText.IndexOf('{');
+                        if (firstBrace >= 0)
+                        {
+                            try
+                            {
+                                diskConfig = JsonSerializer.Deserialize<AppConfig>(rawText.Substring(firstBrace).Trim());
+                            }
+                            catch { }
+                        }
+                    }
+
+                    if (this.Workstations == null || !ReferenceEquals(this.Workstations.Comparer, StringComparer.OrdinalIgnoreCase))
+                    {
+                        this.Workstations = this.Workstations != null
+                            ? new Dictionary<string, PcWorkstationProfile>(this.Workstations, StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, PcWorkstationProfile>(StringComparer.OrdinalIgnoreCase);
+                    }
+
+                    if (diskConfig != null)
+                    {
+                        // Always keep the highest LastOrderId across the network
+                        if (diskConfig.LastOrderId > this.LastOrderId)
+                            this.LastOrderId = diskConfig.LastOrderId;
+
+                        if (diskConfig.Workstations != null)
+                        {
+                            foreach (var kvp in diskConfig.Workstations)
+                            {
+                                if (!kvp.Key.Equals(CurrentPcName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    this.Workstations[kvp.Key] = kvp.Value;
+                                }
+                            }
+                        }
+                    }
+
+                    if (syncAllFoldersAcrossPcs)
+                    {
+                        // Global Folder Sync requested: Increment FolderSyncVersion and clear local overrides on all PCs
+                        this.FolderSyncVersion = Math.Max(this.FolderSyncVersion, diskConfig?.FolderSyncVersion ?? 1) + 1;
+                        foreach (var ws in this.Workstations.Values)
+                        {
+                            ws.HasLocalFolderOverrides = false;
+                            ws.AppliedFolderSyncVersion = this.FolderSyncVersion;
+                        }
+                    }
+
+                    // Update this PC's profile
+                    var myProfile = new PcWorkstationProfile
+                    {
+                        HybridShip = this.HybridShip,
+                        SelectedMachine = string.IsNullOrWhiteSpace(this.SelectedMachine) ? "Machine C" : this.SelectedMachine,
+                        UsbDrive = string.IsNullOrWhiteSpace(this.UsbDrive) ? "D" : this.UsbDrive,
+                        IsDarkMode = this.IsDarkModePreference,
+                        HasLocalFolderOverrides = !syncAllFoldersAcrossPcs,
+                        AppliedFolderSyncVersion = this.FolderSyncVersion,
+                        PrintedFolder = this.PrintedFolder,
+                        OrdersFolder = this.OrdersFolder,
+                        DownloadsFolder = this.DownloadsFolder,
+                        BorderedPrintsFolder = this.BorderedPrintsFolder,
+                        PrintshopFolder = this.PrintshopFolder,
+                        HubAppCanvasFolder = this.HubAppCanvasFolder,
+                        CopyrightFolder = this.CopyrightFolder,
+                        CCFolder = this.CCFolder,
+                        DestinationForWhiteImages = this.DestinationForWhiteImages,
+                        ToPrintFolder = this.ToPrintFolder,
+                        MachineA = this.MachineA,
+                        MachineB = this.MachineB,
+                        MachineC = this.MachineC,
+                        MachineD = this.MachineD
+                    };
+                    this.Workstations[CurrentPcName] = myProfile;
+
+                    // If NOT syncing folders across all PCs and diskConfig exists, keep the shared global folders untouched
+                    // so other PCs are not affected by local folder edits on this PC
+                    AppConfig payloadToWrite = new AppConfig
+                    {
+                        CurrentVoyage = string.IsNullOrWhiteSpace(this.CurrentVoyage) ? "PO101126" : this.CurrentVoyage.Trim().ToUpperInvariant(),
+                        LastOrderId = this.LastOrderId,
+                        FolderSyncVersion = this.FolderSyncVersion,
+                        PrintedFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.PrintedFolder : diskConfig.PrintedFolder,
+                        OrdersFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.OrdersFolder : diskConfig.OrdersFolder,
+                        DownloadsFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.DownloadsFolder : diskConfig.DownloadsFolder,
+                        BorderedPrintsFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.BorderedPrintsFolder : diskConfig.BorderedPrintsFolder,
+                        PrintshopFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.PrintshopFolder : diskConfig.PrintshopFolder,
+                        HubAppCanvasFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.HubAppCanvasFolder : diskConfig.HubAppCanvasFolder,
+                        CopyrightFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.CopyrightFolder : diskConfig.CopyrightFolder,
+                        CCFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.CCFolder : diskConfig.CCFolder,
+                        DestinationForWhiteImages = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.DestinationForWhiteImages : diskConfig.DestinationForWhiteImages,
+                        ToPrintFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.ToPrintFolder : diskConfig.ToPrintFolder,
+                        MachineA = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.MachineA : diskConfig.MachineA,
+                        MachineB = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.MachineB : diskConfig.MachineB,
+                        MachineC = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.MachineC : diskConfig.MachineC,
+                        MachineD = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.MachineD : diskConfig.MachineD,
+                        MediaSizes = this.MediaSizes,
+                        MediaSizeRules = this.MediaSizeRules,
+                        CustomTemplates = this.CustomTemplates,
+                        Workstations = this.Workstations
+                    };
+
+                    string json = JsonSerializer.Serialize(payloadToWrite, IndentedJsonOptions);
+                    string combinedContent = payloadToWrite.CurrentVoyage + Environment.NewLine + json;
+
+                    AtomicSaveMasterFile(masterFilePath, combinedContent);
                 }
                 catch { }
             }
-
-            string json = JsonSerializer.Serialize(payload, JsonOptions);
-            Program.SafeWriteAllText(masterFile, json);
-
-            try
-            {
-                File.SetAttributes(masterFile, File.GetAttributes(masterFile) | FileAttributes.Hidden);
-            }
-            catch { }
         }
 
-        public static AppConfig Load()
+        // ========================================================================
+        // ATOMIC GLOBAL ORDER ID GENERATOR (Never Resets on Clear or New Voyage)
+        // ========================================================================
+        public int AllocateNextOrderId(Func<int>? initialHistoryFallbackScanner = null)
         {
-            lock (SyncLock)
+            lock (syncLock)
             {
-                AppConfig local = new AppConfig();
-                string? existingLocal = FindExistingLocalConfigPath();
-                if (!string.IsNullOrEmpty(existingLocal))
+                string masterFilePath = ResolveMasterFilePath(this.MasterSyncFolder);
+                string mutexName = @"Global\LabTools_OrderId_Mutex";
+                bool hasHandle = false;
+                Mutex? orderMutex = null;
+
+                try
                 {
-                    var parsedLocal = TryReadJsonFile(existingLocal);
-                    if (parsedLocal != null) local = parsedLocal;
+                    orderMutex = new Mutex(false, mutexName);
+                    try
+                    {
+                        hasHandle = orderMutex.WaitOne(3000);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        hasHandle = true;
+                    }
                 }
+                catch { }
 
-                local.NormalizeDefaults();
-
-                // Merge shared master sync configuration from network drive
-                string masterFile = ResolveMasterFilePath(local.MasterSyncFolder);
-                var master = TryReadJsonFile(masterFile);
-                if (master != null)
+                try
                 {
-                    bool localNeedsSave = false;
+                    int highestKnown = Math.Max(6000000, this.LastOrderId);
 
-                    if (!string.IsNullOrWhiteSpace(master.CurrentVoyage))
+                    try
                     {
-                        local.CurrentVoyage = master.CurrentVoyage.Trim().ToUpperInvariant();
+                        if (File.Exists(masterFilePath))
+                        {
+                            string rawText = Program.SafeReadAllText(masterFilePath);
+                            int firstBrace = rawText.IndexOf('{');
+                            if (firstBrace >= 0)
+                            {
+                                var diskConfig = JsonSerializer.Deserialize<AppConfig>(rawText.Substring(firstBrace).Trim());
+                                if (diskConfig != null && diskConfig.LastOrderId > highestKnown)
+                                {
+                                    highestKnown = diskConfig.LastOrderId;
+                                }
+                            }
+                        }
                     }
-                    if (master.LastOrderId > local.LastOrderId)
-                    {
-                        local.LastOrderId = master.LastOrderId;
-                    }
-                    if (master.MediaSizes != null && master.MediaSizes.Count > 0)
-                    {
-                        local.MediaSizes = new List<string>(master.MediaSizes);
-                    }
-                    if (master.MediaSizeRules != null)
-                    {
-                        local.MediaSizeRules = new List<MediaSizeRule>(master.MediaSizeRules);
-                    }
-                    if (master.CustomTemplates != null)
-                    {
-                        local.CustomTemplates = new List<CustomTemplateRecord>(master.CustomTemplates);
-                    }
+                    catch { }
 
-                    if (master.FolderSyncVersion > local.FolderSyncVersion)
-                    {
-                        local.FolderSyncVersion = master.FolderSyncVersion;
-                        if (!string.IsNullOrWhiteSpace(master.PrintedFolder)) local.PrintedFolder = master.PrintedFolder;
-                        if (!string.IsNullOrWhiteSpace(master.OrdersFolder)) local.OrdersFolder = master.OrdersFolder;
-                        if (!string.IsNullOrWhiteSpace(master.DownloadsFolder)) local.DownloadsFolder = master.DownloadsFolder;
-                        if (!string.IsNullOrWhiteSpace(master.ToPrintFolder)) local.ToPrintFolder = master.ToPrintFolder;
-                        if (!string.IsNullOrWhiteSpace(master.BorderedPrintsFolder)) local.BorderedPrintsFolder = master.BorderedPrintsFolder;
-                        if (!string.IsNullOrWhiteSpace(master.PrintshopFolder)) local.PrintshopFolder = master.PrintshopFolder;
-                        if (!string.IsNullOrWhiteSpace(master.HubAppCanvasFolder)) local.HubAppCanvasFolder = master.HubAppCanvasFolder;
-                        if (!string.IsNullOrWhiteSpace(master.CopyrightFolder)) local.CopyrightFolder = master.CopyrightFolder;
-                        if (!string.IsNullOrWhiteSpace(master.CCFolder)) local.CCFolder = master.CCFolder;
-                        if (!string.IsNullOrWhiteSpace(master.DestinationForWhiteImages)) local.DestinationForWhiteImages = master.DestinationForWhiteImages;
-                        if (!string.IsNullOrWhiteSpace(master.MachineA)) local.MachineA = master.MachineA;
-                        if (!string.IsNullOrWhiteSpace(master.MachineB)) local.MachineB = master.MachineB;
-                        if (!string.IsNullOrWhiteSpace(master.MachineC)) local.MachineC = master.MachineC;
-                        if (!string.IsNullOrWhiteSpace(master.MachineD)) local.MachineD = master.MachineD;
-                        localNeedsSave = true;
-                    }
-
-                    if (localNeedsSave)
+                    // One-time bootstrap scan if LastOrderId hasn't been initialized from existing history yet
+                    if (highestKnown <= 6000000 && initialHistoryFallbackScanner != null)
                     {
                         try
                         {
-                            Program.SafeWriteAllText(GetLocalConfigPath(), JsonSerializer.Serialize(local, JsonOptions));
+                            int scannedMax = initialHistoryFallbackScanner();
+                            if (scannedMax > highestKnown && scannedMax <= 9999999)
+                                highestKnown = scannedMax;
                         }
                         catch { }
                     }
-                }
 
-                local.NormalizeDefaults();
-                return local;
+                    int nextId = highestKnown + 1;
+                    if (nextId > 9999999) nextId = 6000001;
+
+                    this.LastOrderId = nextId;
+                    Save(syncAllFoldersAcrossPcs: false);
+                    return nextId;
+                }
+                finally
+                {
+                    if (hasHandle && orderMutex != null)
+                    {
+                        try { orderMutex.ReleaseMutex(); } catch { }
+                    }
+                    orderMutex?.Dispose();
+                }
             }
         }
 
-        private void NormalizeDefaults()
-        {
-            if (string.IsNullOrWhiteSpace(MasterSyncFolder)) MasterSyncFolder = @"Z:\PhotoLab\EHM\GIL";
-            if (string.IsNullOrWhiteSpace(PrintedFolder)) PrintedFolder = @"Z:\Printed";
-            if (string.IsNullOrWhiteSpace(OrdersFolder)) OrdersFolder = @"Z:\PixelsOrder\Processed";
-            if (string.IsNullOrWhiteSpace(DownloadsFolder)) DownloadsFolder = @"C:\Downloads";
-            if (string.IsNullOrWhiteSpace(ToPrintFolder)) ToPrintFolder = @"Z:\ToPrint";
-            if (string.IsNullOrWhiteSpace(BorderedPrintsFolder)) BorderedPrintsFolder = @"Z:\PixelsOrder\Prints";
-            if (string.IsNullOrWhiteSpace(PrintshopFolder)) PrintshopFolder = @"Z:\PhotoLab\Printshop";
-            if (string.IsNullOrWhiteSpace(HubAppCanvasFolder)) HubAppCanvasFolder = @"Z:\PixelsOrder\HubAppCanvas";
-            if (string.IsNullOrWhiteSpace(CopyrightFolder)) CopyrightFolder = @"Z:\PhotoLab\Misc";
-            if (string.IsNullOrWhiteSpace(CCFolder)) CCFolder = @"Z:\CC";
-            if (string.IsNullOrWhiteSpace(MachineA)) MachineA = @"Z:\MachineA";
-            if (string.IsNullOrWhiteSpace(MachineB)) MachineB = @"Z:\MachineB";
-            if (string.IsNullOrWhiteSpace(MachineC)) MachineC = @"Z:\MachineC";
-            if (string.IsNullOrWhiteSpace(MachineD)) MachineD = @"Z:\MachineD";
-            if (string.IsNullOrWhiteSpace(CurrentVoyage)) CurrentVoyage = "PO101126";
-            if (string.IsNullOrWhiteSpace(SelectedMachine)) SelectedMachine = "Machine C";
-            if (string.IsNullOrWhiteSpace(UsbDrive)) UsbDrive = "D";
-            if (MediaSizes == null || MediaSizes.Count == 0) MediaSizes = new List<string>(MainForm.DefaultMediaSizes);
-            MediaSizeRules ??= new List<MediaSizeRule>();
-            CustomTemplates ??= new List<CustomTemplateRecord>();
-        }
-
-        public void Save(bool syncAllFoldersAcrossPcs = false)
-        {
-            lock (SyncLock)
-            {
-                NormalizeDefaults();
-
-                // Update network master sync file if reachable
-                try
-                {
-                    string masterFile = ResolveMasterFilePath(MasterSyncFolder);
-                    string masterDir = ResolveMasterDirectoryPath(MasterSyncFolder);
-                    if (!string.IsNullOrWhiteSpace(masterDir) && Directory.Exists(masterDir))
-                    {
-                        var master = TryReadJsonFile(masterFile) ?? new AppConfig();
-
-                        master.CurrentVoyage = CurrentVoyage;
-                        master.LastOrderId = Math.Max(master.LastOrderId, LastOrderId);
-                        LastOrderId = master.LastOrderId;
-
-                        master.MediaSizes = new List<string>(MediaSizes);
-                        master.MediaSizeRules = new List<MediaSizeRule>(MediaSizeRules);
-                        master.CustomTemplates = new List<CustomTemplateRecord>(CustomTemplates);
-
-                        if (syncAllFoldersAcrossPcs)
-                        {
-                            long nextVersion = Math.Max(master.FolderSyncVersion, FolderSyncVersion) + 1;
-                            master.FolderSyncVersion = nextVersion;
-                            FolderSyncVersion = nextVersion;
-
-                            master.PrintedFolder = PrintedFolder;
-                            master.OrdersFolder = OrdersFolder;
-                            master.DownloadsFolder = DownloadsFolder;
-                            master.ToPrintFolder = ToPrintFolder;
-                            master.BorderedPrintsFolder = BorderedPrintsFolder;
-                            master.PrintshopFolder = PrintshopFolder;
-                            master.HubAppCanvasFolder = HubAppCanvasFolder;
-                            master.CopyrightFolder = CopyrightFolder;
-                            master.CCFolder = CCFolder;
-                            master.DestinationForWhiteImages = DestinationForWhiteImages;
-                            master.MachineA = MachineA;
-                            master.MachineB = MachineB;
-                            master.MachineC = MachineC;
-                            master.MachineD = MachineD;
-                        }
-
-                        SafeWriteHiddenMasterJson(masterFile, master);
-                    }
-                }
-                catch { }
-
-                // Always persist local PC config
-                try
-                {
-                    Program.SafeWriteAllText(GetLocalConfigPath(), JsonSerializer.Serialize(this, JsonOptions));
-                }
-                catch { }
-            }
-        }
-
-        public int AllocateNextOrderId(Func<int> legacyDiskScanner)
-        {
-            lock (SyncLock)
-            {
-                int currentMax = Math.Max(6000000, LastOrderId);
-
-                try
-                {
-                    string masterFile = ResolveMasterFilePath(MasterSyncFolder);
-                    var master = TryReadJsonFile(masterFile);
-                    if (master != null && master.LastOrderId > currentMax)
-                    {
-                        currentMax = master.LastOrderId;
-                    }
-                }
-                catch { }
-
-                if (currentMax <= 6000000 && legacyDiskScanner != null)
-                {
-                    try
-                    {
-                        int scanned = legacyDiskScanner();
-                        if (scanned > currentMax) currentMax = scanned;
-                    }
-                    catch { }
-                }
-
-                int nextId = currentMax + 1;
-                if (nextId > 9999999) nextId = 6000001;
-
-                LastOrderId = nextId;
-                Save(syncAllFoldersAcrossPcs: false);
-                return nextId;
-            }
-        }
-
-        public MediaSizeRule GetEffectiveRule(string? sizeName)
+        public MediaSizeRule GetEffectiveRule(string sizeName)
         {
             string cleanName = (sizeName ?? "").Trim();
-            var saved = MediaSizeRules?.FirstOrDefault(r =>
-                !string.IsNullOrWhiteSpace(r.Name) &&
-                r.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase));
-
-            if (saved != null && !string.IsNullOrWhiteSpace(saved.Block1Size))
+            if (MediaSizeRules != null)
             {
-                return new MediaSizeRule
+                var saved = MediaSizeRules.FirstOrDefault(r => r.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+                if (saved != null && !string.IsNullOrWhiteSpace(saved.Block1Size))
                 {
-                    Name = cleanName,
-                    IsMultiBlock = saved.IsMultiBlock,
-                    Block1Size = saved.Block1Size,
-                    Block1PrintName = string.IsNullOrWhiteSpace(saved.Block1PrintName) ? saved.Block1Size : saved.Block1PrintName,
-                    Block2Size = saved.Block2Size ?? "",
-                    Block2PrintName = string.IsNullOrWhiteSpace(saved.Block2PrintName) ? (saved.Block2Size ?? "") : saved.Block2PrintName
-                };
+                    return new MediaSizeRule
+                    {
+                        Name = cleanName,
+                        IsMultiBlock = saved.IsMultiBlock,
+                        Block1Size = saved.Block1Size,
+                        Block1PrintName = string.IsNullOrWhiteSpace(saved.Block1PrintName) ? saved.Block1Size : saved.Block1PrintName,
+                        Block2Size = saved.Block2Size,
+                        Block2PrintName = string.IsNullOrWhiteSpace(saved.Block2PrintName) ? saved.Block2Size : saved.Block2PrintName
+                    };
+                }
             }
 
-            string lower = cleanName.ToLowerInvariant();
+            return BuildDefaultRule(cleanName);
+        }
 
-            if (lower.Contains("combo"))
+        public static MediaSizeRule BuildDefaultRule(string sizeName)
+        {
+            string cleanName = (sizeName ?? "").Trim();
+
+            // Rule 1: If it contains "Combo", it is always 1 sheet (Single Block)
+            if (cleanName.IndexOf("combo", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return new MediaSizeRule
                 {
@@ -481,7 +620,8 @@ namespace LabTools
                 };
             }
 
-            if (lower == "8x10 and 4w on (10in)")
+            // Rule 2: Specific preset for 8x10 and 4W on (10in)
+            if (cleanName.Equals("8x10 and 4W on (10in)", StringComparison.OrdinalIgnoreCase))
             {
                 return new MediaSizeRule
                 {
@@ -494,19 +634,23 @@ namespace LabTools
                 };
             }
 
-            int andIdx = lower.IndexOf(" and ", StringComparison.Ordinal);
+            // Rule 3: Generic "and" (without "Combo") splits into 2 blocks
+            int andIdx = cleanName.IndexOf(" and ", StringComparison.OrdinalIgnoreCase);
             if (andIdx > 0)
             {
                 string part1 = cleanName.Substring(0, andIdx).Trim();
                 string part2 = cleanName.Substring(andIdx + 5).Trim();
+
                 int onIdx = part2.IndexOf(" on ", StringComparison.OrdinalIgnoreCase);
                 if (onIdx > 0) part2 = part2.Substring(0, onIdx).Trim();
 
                 string b1Size = part1;
                 string b1Print = part1.Equals("8x10", StringComparison.OrdinalIgnoreCase) ? "8x10 Print" : part1;
 
-                string p2Lower = part2.ToLowerInvariant();
-                string b2Size = (p2Lower == "4w" || p2Lower.StartsWith("4-wallet")) ? "4-Wallets (vert)" : part2;
+                string b2Size = (part2.Equals("4W", StringComparison.OrdinalIgnoreCase) || part2.StartsWith("4-Wallet", StringComparison.OrdinalIgnoreCase))
+                    ? "4-Wallets (vert)"
+                    : part2;
+                string b2Print = b2Size;
 
                 return new MediaSizeRule
                 {
@@ -515,11 +659,13 @@ namespace LabTools
                     Block1Size = b1Size,
                     Block1PrintName = b1Print,
                     Block2Size = b2Size,
-                    Block2PrintName = b2Size
+                    Block2PrintName = b2Print
                 };
             }
 
-            if (lower == "4-2.5x3.5 wallets (8x10)" || lower == "4-2.5x3.5wallets(8x10)")
+            // Rule 4: Preset for 4-2.5x3.5 Wallets (8x10)
+            if (cleanName.Equals("4-2.5x3.5 Wallets (8x10)", StringComparison.OrdinalIgnoreCase) ||
+                cleanName.Equals("4-2.5x3.5Wallets(8x10)", StringComparison.OrdinalIgnoreCase))
             {
                 return new MediaSizeRule
                 {
@@ -530,6 +676,7 @@ namespace LabTools
                 };
             }
 
+            // Default: Single block with identical Size and PrintName
             return new MediaSizeRule
             {
                 Name = cleanName,
