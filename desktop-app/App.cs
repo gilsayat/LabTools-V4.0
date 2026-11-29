@@ -5,11 +5,13 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Media;
 using Wpf.Ui.Appearance;
+using Wpf.Ui.Markup;
+using LabTools.Themes;
 using LabTools.Views;
 
 namespace LabTools
 {
-    public partial class App : Application
+    public class App : Application
     {
         private static Mutex? singleInstanceMutex;
         public static bool IsDarkMode { get; private set; } = true;
@@ -21,6 +23,14 @@ namespace LabTools
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         private const int SW_RESTORE = 9;
+
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            var app = new App();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            app.Run();
+        }
 
         protected override void OnStartup(StartupEventArgs e)
         {
@@ -55,6 +65,11 @@ namespace LabTools
                 Shutdown();
                 return;
             }
+
+            // Initialize WPF-UI Fluent Design + LabTools Semantic Tokens dictionaries
+            Resources.MergedDictionaries.Add(new ThemesDictionary { Theme = ApplicationTheme.Dark });
+            Resources.MergedDictionaries.Add(new ControlsDictionary());
+            Resources.MergedDictionaries.Add(FluentTokens.LoadDictionary());
 
             // Load initial theme preference before showing windows
             var initialCfg = AppConfig.Load();

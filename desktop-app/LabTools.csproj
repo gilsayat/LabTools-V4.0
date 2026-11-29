@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>LabTools-v4.0-Portable</AssemblyName>
     <RootNamespace>LabTools</RootNamespace>
+    <StartupObject>LabTools.App</StartupObject>
     <Product>LabTools v4.0</Product>
     <Company>Gil Sayat</Company>
     <Authors>Gil Sayat</Authors>

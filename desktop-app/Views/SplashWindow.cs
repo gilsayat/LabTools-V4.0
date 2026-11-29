@@ -30,8 +30,8 @@ namespace LabTools.Views
                 BeginTime = TimeSpan.Zero,
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
             };
-            Storyboard.SetTarget(scaleInX, RootScale);
-            Storyboard.SetTargetProperty(scaleInX, new PropertyPath(System.Windows.Media.ScaleTransform.ScaleXProperty));
+            Storyboard.SetTarget(scaleInX, RootGrid);
+            Storyboard.SetTargetProperty(scaleInX, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleX)"));
             sb.Children.Add(scaleInX);
 
             var scaleInY = new DoubleAnimation(0.96, 1.0, TimeSpan.FromMilliseconds(220))
@@ -39,8 +39,8 @@ namespace LabTools.Views
                 BeginTime = TimeSpan.Zero,
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
             };
-            Storyboard.SetTarget(scaleInY, RootScale);
-            Storyboard.SetTargetProperty(scaleInY, new PropertyPath(System.Windows.Media.ScaleTransform.ScaleYProperty));
+            Storyboard.SetTarget(scaleInY, RootGrid);
+            Storyboard.SetTargetProperty(scaleInY, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleY)"));
             sb.Children.Add(scaleInY);
 
             // Continuous rainbow progress bar (0 -> 380px over 1480 ms)
@@ -53,20 +53,20 @@ namespace LabTools.Views
             Storyboard.SetTargetProperty(barAnim, new PropertyPath(WidthProperty));
             sb.Children.Add(barAnim);
 
-            // Stage 1 out at 740 ms
+            // Stage 1 out at 720 ms
             var s1Out = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200)) { BeginTime = TimeSpan.FromMilliseconds(720) };
             Storyboard.SetTarget(s1Out, Stage1Panel);
             Storyboard.SetTargetProperty(s1Out, new PropertyPath(OpacityProperty));
             sb.Children.Add(s1Out);
 
             var s1ScaleX = new DoubleAnimation(1.0, 0.92, TimeSpan.FromMilliseconds(200)) { BeginTime = TimeSpan.FromMilliseconds(720) };
-            Storyboard.SetTarget(s1ScaleX, Stage1Scale);
-            Storyboard.SetTargetProperty(s1ScaleX, new PropertyPath(System.Windows.Media.ScaleTransform.ScaleXProperty));
+            Storyboard.SetTarget(s1ScaleX, Stage1Panel);
+            Storyboard.SetTargetProperty(s1ScaleX, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleX)"));
             sb.Children.Add(s1ScaleX);
 
             var s1ScaleY = new DoubleAnimation(1.0, 0.92, TimeSpan.FromMilliseconds(200)) { BeginTime = TimeSpan.FromMilliseconds(720) };
-            Storyboard.SetTarget(s1ScaleY, Stage1Scale);
-            Storyboard.SetTargetProperty(s1ScaleY, new PropertyPath(System.Windows.Media.ScaleTransform.ScaleYProperty));
+            Storyboard.SetTarget(s1ScaleY, Stage1Panel);
+            Storyboard.SetTargetProperty(s1ScaleY, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleY)"));
             sb.Children.Add(s1ScaleY);
 
             // Stage 2 in at 780 ms
@@ -80,8 +80,8 @@ namespace LabTools.Views
                 BeginTime = TimeSpan.FromMilliseconds(780),
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
             };
-            Storyboard.SetTarget(s2ScaleX, Stage2Scale);
-            Storyboard.SetTargetProperty(s2ScaleX, new PropertyPath(System.Windows.Media.ScaleTransform.ScaleXProperty));
+            Storyboard.SetTarget(s2ScaleX, Stage2Panel);
+            Storyboard.SetTargetProperty(s2ScaleX, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleX)"));
             sb.Children.Add(s2ScaleX);
 
             var s2ScaleY = new DoubleAnimation(0.90, 1.0, TimeSpan.FromMilliseconds(260))
@@ -89,8 +89,8 @@ namespace LabTools.Views
                 BeginTime = TimeSpan.FromMilliseconds(780),
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
             };
-            Storyboard.SetTarget(s2ScaleY, Stage2Scale);
-            Storyboard.SetTargetProperty(s2ScaleY, new PropertyPath(System.Windows.Media.ScaleTransform.ScaleYProperty));
+            Storyboard.SetTarget(s2ScaleY, Stage2Panel);
+            Storyboard.SetTargetProperty(s2ScaleY, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleY)"));
             sb.Children.Add(s2ScaleY);
 
             // Smooth fade-out at 1440 -> 1600 ms
@@ -100,7 +100,7 @@ namespace LabTools.Views
             sb.Children.Add(fadeOut);
 
             sb.Completed += (s, args) => CloseSafely();
-            sb.Begin(this);
+            sb.Begin();
         }
 
         private void CloseSafely()
