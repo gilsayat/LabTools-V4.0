@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface SplashOverlayProps {
   onDone: () => void;
@@ -9,26 +9,38 @@ const TOTAL_DURATION_MS = 1600;
 
 export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
   const [stage, setStage] = useState<1 | 2>(1);
-  const [progress, setProgress] = useState(0);
   const [fadingOut, setFadingOut] = useState(false);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const completedRef = useRef(false);
+
+  const finishNow = () => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    onDoneRef.current();
+  };
 
   useEffect(() => {
     const start = performance.now();
+    const fillDuration = TOTAL_DURATION_MS - 140;
     let rafId = 0;
 
     const tick = (now: number) => {
-      const elapsed = now - start;
-      const pct = Math.min(100, Math.round((elapsed / (TOTAL_DURATION_MS - 120)) * 100));
-      setProgress(pct);
-      if (elapsed < TOTAL_DURATION_MS - 120) {
+      const ratio = Math.min(1, Math.max(0, (now - start) / fillDuration));
+      if (progressBarRef.current) {
+        progressBarRef.current.style.transform = `scaleX(${ratio})`;
+      }
+      if (ratio < 1) {
         rafId = window.requestAnimationFrame(tick);
       }
     };
     rafId = window.requestAnimationFrame(tick);
 
     const t1 = window.setTimeout(() => setStage(2), STAGE_DURATION_MS);
-    const t2 = window.setTimeout(() => setFadingOut(true), TOTAL_DURATION_MS - 160);
-    const t3 = window.setTimeout(() => onDone(), TOTAL_DURATION_MS);
+    const t2 = window.setTimeout(() => setFadingOut(true), TOTAL_DURATION_MS - 180);
+    const t3 = window.setTimeout(() => finishNow(), TOTAL_DURATION_MS);
 
     return () => {
       window.cancelAnimationFrame(rafId);
@@ -36,25 +48,24 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
       window.clearTimeout(t2);
       window.clearTimeout(t3);
     };
-  }, [onDone]);
+  }, []);
 
   return (
     <div
-      onClick={onDone}
+      onClick={finishNow}
       title="Click to skip splash screen"
       className={`fixed inset-0 z-50 flex items-center justify-center cursor-pointer select-none transition-opacity duration-200 ${
         fadingOut ? 'opacity-0' : 'opacity-100'
       }`}
       style={{
         background:
-          'radial-gradient(circle at 50% 45%, rgba(28, 32, 42, 0.86) 0%, rgba(12, 14, 18, 0.94) 68%, rgba(8, 9, 12, 0.98) 100%)',
-        backdropFilter: 'blur(12px)',
+          'radial-gradient(circle at 50% 45%, #1A1E28 0%, #101218 68%, #090B0F 100%)',
       }}
     >
       {/* Ambient blended glow behind card */}
       <div className="relative flex items-center justify-center px-4 w-full max-w-[440px]">
         <div
-          className="pointer-events-none absolute -inset-6 rounded-[36px] opacity-40 blur-3xl transition-all duration-500"
+          className="pointer-events-none absolute -inset-5 rounded-[34px] opacity-35 blur-2xl transition-opacity duration-300"
           style={{
             background:
               stage === 1
@@ -63,9 +74,9 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
           }}
         />
 
-        {/* Crisp gradient-rimmed obsidian launch card — blends seamlessly with backdrop */}
+        {/* Crisp gradient-rimmed obsidian launch card */}
         <div
-          className="relative w-full rounded-[22px] p-[1.5px] shadow-[0_28px_80px_rgba(0,0,0,0.75)]"
+          className="relative w-full rounded-[22px] p-[1.5px] shadow-[0_24px_64px_rgba(0,0,0,0.72)]"
           style={{
             background:
               'linear-gradient(135deg, #38BDF8 0%, #6366F1 26%, #EC4899 52%, #F97316 76%, #2DD4BF 100%)',
@@ -91,7 +102,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
             <div className="relative w-full flex-1 flex items-center justify-center min-h-[210px]">
               {/* STAGE 1: pixels / LAB TECHNICIAN — Created by Gil */}
               <div
-                className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-300 ${
+                className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-300 ease-out will-change-transform ${
                   stage === 1
                     ? 'opacity-100 scale-100'
                     : 'opacity-0 scale-95 pointer-events-none'
@@ -99,7 +110,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
               >
                 <div className="relative mb-5">
                   <div
-                    className="pointer-events-none absolute -inset-3 rounded-[26px] blur-xl opacity-55"
+                    className="pointer-events-none absolute -inset-3 rounded-[26px] blur-lg opacity-50"
                     style={{
                       background:
                         'linear-gradient(135deg, #3B82F6 0%, #EC4899 45%, #F97316 75%, #22D3EE 100%)',
@@ -141,7 +152,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
 
               {/* STAGE 2: Lt — Lab Tools / LABTECH ORDER PRINTING SYSTEM */}
               <div
-                className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-300 ${
+                className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-300 ease-out will-change-transform ${
                   stage === 2
                     ? 'opacity-100 scale-100'
                     : 'opacity-0 scale-105 pointer-events-none'
@@ -149,7 +160,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
               >
                 <div className="relative mb-5">
                   <div
-                    className="pointer-events-none absolute -inset-3.5 rounded-[28px] blur-xl opacity-65"
+                    className="pointer-events-none absolute -inset-3 rounded-[28px] blur-lg opacity-60"
                     style={{
                       background:
                         'linear-gradient(135deg, #EC4899 0%, #A855F7 48%, #22D3EE 100%)',
@@ -185,13 +196,14 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
               </div>
             </div>
 
-            {/* Real-time animated spectrum progress bar & v4.1 footer */}
+            {/* GPU-composited progress bar & v4.1 footer */}
             <div className="w-full mt-5">
               <div className="w-full h-[3px] rounded-full bg-white/10 overflow-hidden">
                 <div
-                  className="h-full rounded-full"
+                  ref={progressBarRef}
+                  className="w-full h-full rounded-full origin-left will-change-transform"
                   style={{
-                    width: `${progress}%`,
+                    transform: 'scaleX(0)',
                     background:
                       'linear-gradient(90deg, #6366F1 0%, #EC4899 35%, #F59E0B 68%, #22D3EE 100%)',
                   }}

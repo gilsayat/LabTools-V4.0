@@ -2190,6 +2190,10 @@ export default function App() {
     isNativeDesktop ||
     (typeof window !== 'undefined' && window.location.hostname === 'labtools.local');
 
+  const handleSplashDone = useCallback(() => {
+    setShowSplash(false);
+  }, []);
+
   const handleOpenHistory = () => {
     setHistoryOpen(true);
     if (isNativeDesktop) {
@@ -2252,7 +2256,7 @@ export default function App() {
           : '#DCE0E8',
       }}
     >
-      {showSplash && <SplashOverlay onDone={() => setShowSplash(false)} />}
+      {showSplash && <SplashOverlay onDone={handleSplashDone} />}
 
       {/* Main LabTools Workspace Shell */}
       <div
@@ -2410,7 +2414,13 @@ export default function App() {
         </nav>
 
         {/* 2. MAIN WORKSPACE: 3-CARD LEFT COLUMN + 4-CARD RIGHT COLUMN (1:1 BLENDED LAYOUT) */}
-        <main className="flex-1 min-h-0 p-2.5 grid grid-cols-1 md:grid-cols-[minmax(0,1.52fr)_minmax(285px,1fr)] gap-2.5">
+        <main
+          className={
+            isDesktopHost
+              ? 'flex-1 min-h-0 p-2.5 grid grid-cols-[minmax(0,1.52fr)_minmax(285px,1fr)] gap-2.5'
+              : 'flex-1 min-h-0 p-2.5 grid grid-cols-1 md:grid-cols-[minmax(0,1.52fr)_minmax(285px,1fr)] gap-2.5'
+          }
+        >
           {/* LEFT COLUMN */}
           <div className="flex flex-col gap-2.5 min-w-0 min-h-0">
             {/* CARD 1: PHOTO AND ORDER ID SEARCH */}
@@ -2544,7 +2554,13 @@ export default function App() {
               </div>
 
               {/* Row 3: Compact 26px File Queue + Flush Right Action Tiles */}
-              <div className="flex-1 min-h-[126px] grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_116px] gap-2">
+              <div
+                className={
+                  isDesktopHost
+                    ? 'flex-1 min-h-[126px] grid grid-cols-[minmax(0,1fr)_116px] gap-2'
+                    : 'flex-1 min-h-[126px] grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_116px] gap-2'
+                }
+              >
                 <div
                   className="h-full min-h-[126px] overflow-y-auto rounded-[7px] border lab-scroll select-none p-1"
                   style={{
@@ -2713,7 +2729,13 @@ export default function App() {
 
             {/* CARD 2: PRINT DISPATCH (4 CLEAN ROWS + FULL-HEIGHT RIGHT PRINT BUTTON) */}
             <LabCard title="PRINT DISPATCH" palette={palette} className="shrink-0">
-              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch">
+              <div
+                className={
+                  isDesktopHost
+                    ? 'grid grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch'
+                    : 'grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch'
+                }
+              >
                 <div className="flex flex-col gap-1.5 min-w-0">
                   {/* Row 1: Machine + Live Status */}
                   <div className="flex items-center gap-2 min-w-0">
@@ -2994,7 +3016,13 @@ export default function App() {
                 </div>
 
                 {/* Repositioned Inputs + Full-Height Post Canvas Order Button */}
-                <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch">
+                <div
+                  className={
+                    isDesktopHost
+                      ? 'grid grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch'
+                      : 'grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_148px] gap-2.5 items-stretch'
+                  }
+                >
                   <div className="flex flex-col gap-1.5 min-w-0">
                     <div className="grid grid-cols-2 gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">

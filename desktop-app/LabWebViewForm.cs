@@ -22,6 +22,8 @@ namespace LabTools
     public sealed class LabWebViewForm : Form
     {
         private const string VirtualOrigin = "https://labtools.local";
+        private const int TargetLogicalWidth = 980;
+        private const int TargetLogicalHeight = 800;
         private const int WM_NCLBUTTONDOWN = 0xA1;
         private const int HTCAPTION = 0x2;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -56,6 +58,7 @@ namespace LabTools
         private System.Threading.Timer? _canvasRefreshDebounce;
         private DateTime _lastSelfConfigWriteUtc = DateTime.MinValue;
         private CancellationTokenSource? _searchCts;
+        private double _desiredZoomFactor = 1.0;
 
         public LabWebViewForm()
         {
@@ -64,14 +67,13 @@ namespace LabTools
 
             Text = MainForm.AppTitle;
             FormBorderStyle = FormBorderStyle.None;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(980, 800);
-            MinimumSize = new Size(960, 780);
+            AutoScaleMode = AutoScaleMode.None;
+            StartPosition = FormStartPosition.Manual;
             BackColor = Color.FromArgb(0x1D, 0x1F, 0x24);
             DoubleBuffered = true;
 
             TryLoadEmbeddedIcon();
+            ApplyDpiWindowSizing(centerOnScreen: true);
 
             _webView = new WebView2
             {
@@ -80,13 +82,56 @@ namespace LabTools
             };
             Controls.Add(_webView);
 
-            Load += async (_, _) => await InitializeWebViewAsync();
+            DpiChanged += (_, _) => ApplyDpiWindowSizing(centerOnScreen: false);
+            Load += async (_, _) =>
+            {
+                ApplyDpiWindowSizing(centerOnScreen: true);
+                await InitializeWebViewAsync();
+            };
             FormClosing += (_, _) =>
             {
                 _isDisposing = true;
                 DisposeWatchers();
                 _searchCts?.Cancel();
             };
+        }
+
+        private void ApplyDpiWindowSizing(bool centerOnScreen)
+        {
+            float dpiScale = Math.Max(1.0f, DeviceDpi / 96.0f);
+            int desiredW = (int)Math.Round(TargetLogicalWidth * dpiScale);
+            int desiredH = (int)Math.Round(TargetLogicalHeight * dpiScale);
+
+            Screen screen = IsHandleCreated
+                ? Screen.FromControl(this)
+                : (Screen.PrimaryScreen ?? Screen.AllScreens[0]);
+            Rectangle wa = screen.WorkingArea;
+
+            int maxW = Math.Max(640, wa.Width - 24);
+            int maxH = Math.Max(520, wa.Height - 24);
+
+            double fitScale = Math.Min(1.0, Math.Min((double)maxW / desiredW, (double)maxH / desiredH));
+            int finalW = (int)Math.Round(desiredW * fitScale);
+            int finalH = (int)Math.Round(desiredH * fitScale);
+
+            _desiredZoomFactor = Math.Max(0.65, Math.Min(1.0, fitScale));
+            ClientSize = new Size(finalW, finalH);
+
+            if (centerOnScreen)
+            {
+                int x = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+                int y = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+                Location = new Point(x, y);
+            }
+
+            try
+            {
+                if (_webView != null && _webView.CoreWebView2 != null)
+                {
+                    _webView.ZoomFactor = _desiredZoomFactor;
+                }
+            }
+            catch { }
         }
 
         protected override CreateParams CreateParams
@@ -156,10 +201,16 @@ namespace LabTools
                 core.Settings.IsStatusBarEnabled = false;
                 core.Settings.AreBrowserAcceleratorKeysEnabled = true;
 
+                _webView.ZoomFactor = _desiredZoomFactor;
+
                 core.AddWebResourceRequestedFilter(VirtualOrigin + "/*", CoreWebView2WebResourceContext.All);
                 core.WebResourceRequested += OnWebResourceRequested;
                 core.WebMessageReceived += OnWebMessageReceived;
                 core.NewWindowRequested += (_, args) => { args.Handled = true; };
+                core.NavigationCompleted += (_, _) =>
+                {
+                    try { _webView.ZoomFactor = _desiredZoomFactor; } catch { }
+                };
 
                 core.Navigate(VirtualOrigin + "/index.html");
                 SetupWatchers();
