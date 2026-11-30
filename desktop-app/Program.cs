@@ -11,10 +11,78 @@ namespace LabTools
     public static partial class Program
     {
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+        private const int LOGPIXELSX = 88;
         private static Mutex? _singleInstanceMutex;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForSystem();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+        /// <summary>
+        /// Reads the true OS per-monitor DPI scale via Win32 APIs.
+        /// On .NET Framework 4.8 without an external app.config, WinForms Control.DeviceDpi
+        /// can stubbornly report 96 even when the process is PerMonitorV2 aware via app.manifest.
+        /// </summary>
+        internal static float GetEffectiveDpiScale(Control? control = null)
+        {
+            try
+            {
+                if (control != null && control.IsHandleCreated)
+                {
+                    uint winDpi = GetDpiForWindow(control.Handle);
+                    if (winDpi >= 96 && winDpi <= 480)
+                    {
+                        return winDpi / 96.0f;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                uint sysDpi = GetDpiForSystem();
+                if (sysDpi >= 96 && sysDpi <= 480)
+                {
+                    return sysDpi / 96.0f;
+                }
+            }
+            catch { }
+
+            IntPtr hdc = IntPtr.Zero;
+            try
+            {
+                hdc = GetDC(IntPtr.Zero);
+                if (hdc != IntPtr.Zero)
+                {
+                    int dcDpi = GetDeviceCaps(hdc, LOGPIXELSX);
+                    if (dcDpi >= 96 && dcDpi <= 480)
+                    {
+                        return dcDpi / 96.0f;
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (hdc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, hdc);
+            }
+
+            return Math.Max(1.0f, (control?.DeviceDpi ?? 96) / 96.0f);
+        }
 
         [STAThread]
         public static void Main()

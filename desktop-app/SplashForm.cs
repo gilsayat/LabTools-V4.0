@@ -196,7 +196,7 @@ namespace LabTools
 
         private void ApplyDpiBounds()
         {
-            _dpiScale = Math.Max(1.0f, DeviceDpi / 96.0f);
+            _dpiScale = Program.GetEffectiveDpiScale(this);
             _pixelWidth = Math.Max(260, (int)Math.Round(LogicalWidth * _dpiScale));
             _pixelHeight = Math.Max(200, (int)Math.Round(LogicalHeight * _dpiScale));
 

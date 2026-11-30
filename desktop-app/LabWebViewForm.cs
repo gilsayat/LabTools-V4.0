@@ -25,6 +25,7 @@ namespace LabTools
         private const int TargetLogicalWidth = 980;
         private const int TargetLogicalHeight = 800;
         private const int WM_NCLBUTTONDOWN = 0xA1;
+        private const int WM_DPICHANGED = 0x02E0;
         private const int HTCAPTION = 0x2;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWCP_ROUND = 2;
@@ -173,7 +174,7 @@ namespace LabTools
 
         private void ApplyDpiWindowSizing(bool centerOnScreen)
         {
-            float dpiScale = Math.Max(1.0f, DeviceDpi / 96.0f);
+            float dpiScale = Program.GetEffectiveDpiScale(this);
             int desiredW = (int)Math.Round(TargetLogicalWidth * dpiScale);
             int desiredH = (int)Math.Round(TargetLogicalHeight * dpiScale);
 
@@ -201,12 +202,36 @@ namespace LabTools
 
             try
             {
-                if (_webView != null && _webView.CoreWebView2 != null)
+                if (_webView != null)
                 {
-                    _webView.ZoomFactor = _desiredZoomFactor;
+                    _webView.Bounds = ClientRectangle;
+                    if (_webView.CoreWebView2 != null)
+                    {
+                        _webView.ZoomFactor = _desiredZoomFactor;
+                    }
+                    _webView.Invalidate();
                 }
             }
             catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_DPICHANGED && !_isDisposing && IsHandleCreated)
+            {
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (!_isDisposing && !IsDisposed)
+                        {
+                            ApplyDpiWindowSizing(centerOnScreen: false);
+                        }
+                    }));
+                }
+                catch { }
+            }
         }
 
         protected override CreateParams CreateParams
