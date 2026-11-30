@@ -38,7 +38,15 @@ const BLAST_PARTICLES: BlastParticle[] = [
   { id: 16, kind: 'smoke', tx: 0, ty: -38, rot: 15, scale: 1.35, delayMs: 70, color: '#CBD5E1' },
 ];
 
-export const InteractiveBanana: React.FC = () => {
+export interface InteractiveBananaProps {
+  onExplode?: () => void;
+  onRespawn?: () => void;
+}
+
+export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
+  onExplode,
+  onRespawn,
+}) => {
   const [clickCount, setClickCount] = useState(0);
   const [shakeSeq, setShakeSeq] = useState(0);
   const [shakeDir, setShakeDir] = useState<'left' | 'right' | null>(null);
@@ -51,6 +59,10 @@ export const InteractiveBanana: React.FC = () => {
   const respawnTimerRef = useRef<number | null>(null);
   const blastCleanupRef = useRef<number | null>(null);
   const respawnBadgeTimerRef = useRef<number | null>(null);
+  const onExplodeRef = useRef(onExplode);
+  const onRespawnRef = useRef(onRespawn);
+  onExplodeRef.current = onExplode;
+  onRespawnRef.current = onRespawn;
 
   const clearTimers = () => {
     if (resetTimerRef.current !== null) {
@@ -100,6 +112,7 @@ export const InteractiveBanana: React.FC = () => {
       setClickCount(0);
       setShakeDir(null);
       setExploded(true);
+      onExplodeRef.current?.();
 
       blastCleanupRef.current = window.setTimeout(() => {
         setBlastOrigin(null);
@@ -108,6 +121,7 @@ export const InteractiveBanana: React.FC = () => {
       respawnTimerRef.current = window.setTimeout(() => {
         setExploded(false);
         setJustRespawned(true);
+        onRespawnRef.current?.();
         respawnBadgeTimerRef.current = window.setTimeout(() => {
           setJustRespawned(false);
         }, 520);

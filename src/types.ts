@@ -9,10 +9,13 @@ export interface MediaSizeRule {
   Block2PrintName: string;
 }
 
+export type BorderLayoutMode = 'single' | 'dual-lr' | 'dual-tb' | 'quad' | 'dual-auto';
+
 export interface CustomTemplateRecord {
   Name: string;
   Path: string;
   IsDual: boolean;
+  LayoutMode?: BorderLayoutMode;
   ImageDataUrl?: string;
 }
 
@@ -20,6 +23,7 @@ export interface AppConfig {
   MasterSyncFolder: string;
   PrintedFolder: string;
   OrdersFolder: string;
+  IncomingOrdersFolder: string;
   DownloadsFolder: string;
   BorderedPrintsFolder: string;
   PrintshopFolder: string;

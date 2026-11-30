@@ -1,4 +1,4 @@
-import { AppConfig, MediaSizeRule, ThemePalette } from '../types';
+import { AppConfig, BorderLayoutMode, CustomTemplateRecord, MediaSizeRule, ThemePalette } from '../types';
 
 export const APP_TITLE = 'LabTools v4.1';
 export const PUBLISHER = 'Gil Sayat';
@@ -31,6 +31,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   MasterSyncFolder: 'Z:\\PhotoLab\\EHM\\GIL',
   PrintedFolder: 'Z:\\Printed',
   OrdersFolder: 'Z:\\PixelsOrder\\Processed',
+  IncomingOrdersFolder: '',
   DownloadsFolder: 'C:\\Downloads',
   BorderedPrintsFolder: 'Z:\\PixelsOrder\\Prints',
   PrintshopFolder: 'Z:\\PhotoLab\\Printshop',
@@ -217,4 +218,29 @@ export function getThemePalette(isDark: boolean): ThemePalette {
     statusGreen: isDark ? '#36E08A' : '#0D8A4B',
     dangerRed: '#D73A49',
   };
+}
+
+export function resolveTemplateLayoutMode(
+  tpl?: Pick<CustomTemplateRecord, 'IsDual' | 'LayoutMode'> | null
+): BorderLayoutMode {
+  const raw = (tpl?.LayoutMode || '').trim().toLowerCase();
+  if (raw === 'single' || raw === 'dual-lr' || raw === 'dual-tb' || raw === 'quad' || raw === 'dual-auto') {
+    return raw;
+  }
+  return tpl?.IsDual ? 'dual-auto' : 'single';
+}
+
+export function getBorderLayoutLabel(mode: BorderLayoutMode): string {
+  switch (mode) {
+    case 'dual-lr':
+      return '2-Photo L/R';
+    case 'dual-tb':
+      return '2-Photo T/B';
+    case 'quad':
+      return '4-Photo 2x2';
+    case 'dual-auto':
+      return '2-Photo Split';
+    default:
+      return 'Single';
+  }
 }

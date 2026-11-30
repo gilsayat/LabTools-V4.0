@@ -25,6 +25,7 @@ namespace LabTools
         public string Name { get; set; } = "";
         public string Path { get; set; } = "";
         public bool IsDual { get; set; } = false;
+        public string LayoutMode { get; set; } = ""; // "", "single", "dual-lr", "dual-tb", "quad"
     }
 
     public class PcWorkstationProfile
@@ -39,6 +40,7 @@ namespace LabTools
         public long AppliedFolderSyncVersion { get; set; } = 0;
         public string PrintedFolder { get; set; } = @"Z:\Printed";
         public string OrdersFolder { get; set; } = @"Z:\PixelsOrder\Processed";
+        public string IncomingOrdersFolder { get; set; } = "";
         public string DownloadsFolder { get; set; } = @"C:\Downloads";
         public string BorderedPrintsFolder { get; set; } = @"Z:\PixelsOrder\Prints";
         public string PrintshopFolder { get; set; } = @"Z:\PhotoLab\Printshop";
@@ -67,6 +69,7 @@ namespace LabTools
         // ========================================================================
         public string PrintedFolder { get; set; } = @"Z:\Printed";
         public string OrdersFolder { get; set; } = @"Z:\PixelsOrder\Processed";
+        public string IncomingOrdersFolder { get; set; } = "";
         public string DownloadsFolder { get; set; } = @"C:\Downloads";
         public string BorderedPrintsFolder { get; set; } = @"Z:\PixelsOrder\Prints";
         public string PrintshopFolder { get; set; } = @"Z:\PhotoLab\Printshop";
@@ -108,6 +111,14 @@ namespace LabTools
         public bool IsDarkModePreference { get; set; } = true;
 
         private static string CurrentPcName => string.IsNullOrWhiteSpace(Environment.MachineName) ? "DEFAULT_PC" : Environment.MachineName.Trim();
+
+        public string GetEffectiveIncomingOrdersFolder()
+        {
+            if (!string.IsNullOrWhiteSpace(IncomingOrdersFolder))
+                return IncomingOrdersFolder.Trim();
+            string ordersRoot = string.IsNullOrWhiteSpace(OrdersFolder) ? @"Z:\PixelsOrder\Processed" : OrdersFolder.Trim();
+            return Path.Combine(ordersRoot, "Incoming");
+        }
 
         // ========================================================================
         // REGISTRY & SUPER-HIDDEN MASTER FILE HELPERS
@@ -315,7 +326,13 @@ namespace LabTools
                                 bool tDual = parts[2].Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
                                 if (!string.IsNullOrEmpty(tName) && !config.CustomTemplates.Any(t => t.Name.Equals(tName, StringComparison.OrdinalIgnoreCase)))
                                 {
-                                    config.CustomTemplates.Add(new CustomTemplateRecord { Name = tName, Path = tPath, IsDual = tDual });
+                                    config.CustomTemplates.Add(new CustomTemplateRecord
+                                    {
+                                        Name = tName,
+                                        Path = tPath,
+                                        IsDual = tDual,
+                                        LayoutMode = tDual ? "dual-auto" : "single"
+                                    });
                                 }
                             }
                         }
@@ -355,6 +372,7 @@ namespace LabTools
                     {
                         config.PrintedFolder = pcProfile.PrintedFolder;
                         config.OrdersFolder = pcProfile.OrdersFolder;
+                        config.IncomingOrdersFolder = pcProfile.IncomingOrdersFolder ?? "";
                         config.DownloadsFolder = pcProfile.DownloadsFolder;
                         config.BorderedPrintsFolder = pcProfile.BorderedPrintsFolder;
                         config.PrintshopFolder = pcProfile.PrintshopFolder;
@@ -453,6 +471,7 @@ namespace LabTools
                         AppliedFolderSyncVersion = this.FolderSyncVersion,
                         PrintedFolder = this.PrintedFolder,
                         OrdersFolder = this.OrdersFolder,
+                        IncomingOrdersFolder = this.IncomingOrdersFolder ?? "",
                         DownloadsFolder = this.DownloadsFolder,
                         BorderedPrintsFolder = this.BorderedPrintsFolder,
                         PrintshopFolder = this.PrintshopFolder,
@@ -477,6 +496,7 @@ namespace LabTools
                         FolderSyncVersion = this.FolderSyncVersion,
                         PrintedFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.PrintedFolder : diskConfig.PrintedFolder,
                         OrdersFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.OrdersFolder : diskConfig.OrdersFolder,
+                        IncomingOrdersFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? (this.IncomingOrdersFolder ?? "") : (diskConfig.IncomingOrdersFolder ?? ""),
                         DownloadsFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.DownloadsFolder : diskConfig.DownloadsFolder,
                         BorderedPrintsFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.BorderedPrintsFolder : diskConfig.BorderedPrintsFolder,
                         PrintshopFolder = (syncAllFoldersAcrossPcs || diskConfig == null) ? this.PrintshopFolder : diskConfig.PrintshopFolder,

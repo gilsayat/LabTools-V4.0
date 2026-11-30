@@ -57,9 +57,12 @@ namespace LabTools
         private FileSystemWatcher? _printshopWatcher;
         private FileSystemWatcher? _hubCanvasWatcher;
         private FileSystemWatcher? _ordersIndexWatcher;
+        private FileSystemWatcher? _incomingOrdersWatcher;
         private System.Threading.Timer? _masterReloadDebounce;
         private System.Threading.Timer? _hubRefreshDebounce;
         private System.Threading.Timer? _canvasRefreshDebounce;
+        private System.Threading.Timer? _incomingPollTimer;
+        private System.Threading.Timer? _incomingSaveDebounce;
         private DateTime _lastSelfConfigWriteUtc = DateTime.MinValue;
         private CancellationTokenSource? _searchCts;
         private double _desiredZoomFactor = 1.0;
@@ -78,15 +81,36 @@ namespace LabTools
             public string FullPath = "";
         }
 
+        private sealed class CapturedIncomingOrder
+        {
+            public string OrderId { get; set; } = "";
+            public string Cabin { get; set; } = "";
+            public string PrintSize { get; set; } = "";
+            public string OrderType { get; set; } = "Package";
+            public int Qty { get; set; } = 1;
+            public List<string> FilePaths { get; set; } = new List<string>();
+            public string SourcePath { get; set; } = "";
+            public long CapturedUtcTicks { get; set; }
+            public string Voyage { get; set; } = "";
+        }
+
         private readonly ConcurrentDictionary<string, OrderIndexEntry> _orderCabinIndex =
             new ConcurrentDictionary<string, OrderIndexEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, CabinOrderInfo> _parsedOrderDetailsCache =
             new ConcurrentDictionary<string, CabinOrderInfo>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, CapturedIncomingOrder> _incomingOrdersById =
+            new ConcurrentDictionary<string, CapturedIncomingOrder>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, long> _incomingRecentSeenTicks =
+            new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private volatile bool _isOrderIndexLoadedFromDisk;
+        private volatile bool _isIncomingCacheLoaded;
         private volatile bool _hasCompletedSessionOrderScan;
+        private long _lastSharedIncomingWriteTicks;
+        private int _incomingPollBusy;
         private string _indexedOrdersRootPath = "";
         private string _indexedCruiseVoyage = "";
         private readonly SemaphoreSlim _orderScanSemaphore = new SemaphoreSlim(1, 1);
+        private readonly object _incomingDiskLock = new object();
 
         public event Action? AppReady;
         public event Action? StartupFailed;
@@ -132,14 +156,19 @@ namespace LabTools
                 ApplyDpiWindowSizing(centerOnScreen: true);
                 await InitializeWebViewAsync();
             };
-            FormClosing += (_, _) =>
+            FormClosing += (s, args) =>
             {
                 _isDisposing = true;
+                bool hadPendingIncomingSave = _incomingSaveDebounce != null;
                 _revealFadeTimer?.Stop();
                 _revealFadeTimer?.Dispose();
                 _navFallbackTimer?.Stop();
                 _navFallbackTimer?.Dispose();
                 DisposeWatchers();
+                if (hadPendingIncomingSave && !_incomingOrdersById.IsEmpty)
+                {
+                    SaveIncomingOrdersCacheToDisk();
+                }
                 _searchCts?.Cancel();
             };
         }
@@ -645,6 +674,41 @@ namespace LabTools
                 return;
             }
 
+            if (action == "browseBorderPng")
+            {
+                try
+                {
+                    var picked = BrowseBorderPngOnUiThread(
+                        payload["title"]?.GetValue<string>() ?? "Select Border PNG",
+                        payload["currentPath"]?.GetValue<string>() ?? ""
+                    );
+                    PostRpcSuccess(id, picked);
+                }
+                catch (Exception ex)
+                {
+                    PostRpcError(id, ex.Message);
+                }
+                return;
+            }
+
+            if (action == "resolveBorderFile")
+            {
+                try
+                {
+                    var resolved = ResolveBorderFileOnUiThread(
+                        payload["expectedPath"]?.GetValue<string>() ?? "",
+                        payload["borderLabel"]?.GetValue<string>() ?? "Border",
+                        payload["forceBrowse"]?.GetValue<bool>() ?? false
+                    );
+                    PostRpcSuccess(id, resolved);
+                }
+                catch (Exception ex)
+                {
+                    PostRpcError(id, ex.Message);
+                }
+                return;
+            }
+
             _ = Task.Run(() => ExecuteRpcBackground(id, action, payload));
         }
 
@@ -710,6 +774,166 @@ namespace LabTools
                 }
             }
             return results;
+        }
+
+        private static string ToBorderPhotoUrl(string fullPath)
+        {
+            long version = DateTime.UtcNow.Ticks;
+            try
+            {
+                if (File.Exists(fullPath))
+                {
+                    version = File.GetLastWriteTimeUtc(fullPath).Ticks;
+                }
+            }
+            catch { }
+            return ToPhotoUrl(fullPath) + "&v=" + version.ToString();
+        }
+
+        private string? ResolveInitialBorderDirectory(string currentPath)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(currentPath))
+                {
+                    string? parent = Path.GetDirectoryName(currentPath.Trim());
+                    if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+                        return parent;
+                }
+            }
+            catch { }
+
+            string[] candidates =
+            {
+                @"z:\photolab\poborders\digital borders unzip\misc",
+                @"Z:\PhotoLab\Borders\Misc",
+                @"Z:\PhotoLab\Borders",
+                _config.BorderedPrintsFolder
+            };
+
+            foreach (string dir in candidates)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+                        return dir;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private object? BrowseBorderPngOnUiThread(string title, string currentPath)
+        {
+            using var dlg = new OpenFileDialog
+            {
+                Title = string.IsNullOrWhiteSpace(title) ? "Select Border PNG" : title,
+                Filter = "PNG Files|*.png|Image Files|*.png;*.jpg;*.jpeg;*.webp|All Files|*.*",
+                Multiselect = false
+            };
+
+            string? initialDir = ResolveInitialBorderDirectory(currentPath);
+            if (!string.IsNullOrWhiteSpace(initialDir))
+            {
+                dlg.InitialDirectory = initialDir;
+            }
+
+            if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
+            {
+                return new
+                {
+                    path = dlg.FileName,
+                    previewUrl = ToBorderPhotoUrl(dlg.FileName)
+                };
+            }
+            return null;
+        }
+
+        private object ResolveBorderFileOnUiThread(string expectedPath, string borderLabel, bool forceBrowse)
+        {
+            string cleanExpected = (expectedPath ?? "").Trim();
+
+            if (!forceBrowse && !string.IsNullOrWhiteSpace(cleanExpected) && File.Exists(cleanExpected))
+            {
+                return new
+                {
+                    found = true,
+                    cancelled = false,
+                    browsed = false,
+                    path = cleanExpected,
+                    previewUrl = ToBorderPhotoUrl(cleanExpected)
+                };
+            }
+
+            if (!forceBrowse)
+            {
+                string promptMsg = string.IsNullOrWhiteSpace(cleanExpected)
+                    ? $"No border PNG path is assigned for {borderLabel}.\n\nPlease locate the PNG border file."
+                    : "Cannot find the assigned border file at:\n" + cleanExpected + "\n\nPlease locate it.";
+
+                DialogResult warnResult = MessageBox.Show(
+                    this,
+                    promptMsg,
+                    "Missing Border",
+                    MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Warning
+                );
+                if (warnResult != DialogResult.OK)
+                {
+                    return new
+                    {
+                        found = false,
+                        cancelled = true,
+                        browsed = false,
+                        path = cleanExpected,
+                        previewUrl = ""
+                    };
+                }
+            }
+
+            using var dlg = new OpenFileDialog
+            {
+                Title = string.IsNullOrWhiteSpace(borderLabel) ? "Select Border PNG" : $"Select Border PNG - {borderLabel}",
+                Filter = "PNG Files|*.png|All Files|*.*",
+                Multiselect = false
+            };
+
+            string? initialDir = ResolveInitialBorderDirectory(cleanExpected);
+            if (!string.IsNullOrWhiteSpace(initialDir))
+            {
+                dlg.InitialDirectory = initialDir;
+            }
+
+            if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName) && File.Exists(dlg.FileName))
+            {
+                return new
+                {
+                    found = true,
+                    cancelled = false,
+                    browsed = true,
+                    path = dlg.FileName,
+                    previewUrl = ToBorderPhotoUrl(dlg.FileName)
+                };
+            }
+
+            return new
+            {
+                found = false,
+                cancelled = true,
+                browsed = false,
+                path = cleanExpected,
+                previewUrl = ""
+            };
+        }
+
+        private static string NormalizeLayoutMode(string? layoutMode, bool isDual)
+        {
+            string raw = (layoutMode ?? "").Trim().ToLowerInvariant();
+            if (raw == "single" || raw == "dual-lr" || raw == "dual-tb" || raw == "quad" || raw == "dual-auto")
+            {
+                return raw;
+            }
+            return isDual ? "dual-auto" : "single";
         }
 
         private void ExecuteRpcBackground(string id, string action, JsonObject payload)
@@ -794,6 +1018,7 @@ namespace LabTools
                 cfg.MasterSyncFolder,
                 cfg.PrintedFolder,
                 cfg.OrdersFolder,
+                IncomingOrdersFolder = cfg.IncomingOrdersFolder ?? "",
                 cfg.DownloadsFolder,
                 cfg.BorderedPrintsFolder,
                 cfg.PrintshopFolder,
@@ -820,8 +1045,9 @@ namespace LabTools
                     t.Name,
                     t.Path,
                     t.IsDual,
+                    LayoutMode = NormalizeLayoutMode(t.LayoutMode, t.IsDual),
                     ImageDataUrl = (!string.IsNullOrWhiteSpace(t.Path) && File.Exists(t.Path))
-                        ? ToPhotoUrl(t.Path)
+                        ? ToBorderPhotoUrl(t.Path)
                         : null
                 }).ToList()
             };
@@ -835,6 +1061,7 @@ namespace LabTools
             _config.MasterSyncFolder = Str(cfgNode, "MasterSyncFolder", _config.MasterSyncFolder);
             _config.PrintedFolder = Str(cfgNode, "PrintedFolder", _config.PrintedFolder);
             _config.OrdersFolder = Str(cfgNode, "OrdersFolder", _config.OrdersFolder);
+            _config.IncomingOrdersFolder = Str(cfgNode, "IncomingOrdersFolder", _config.IncomingOrdersFolder ?? "").Trim();
             _config.DownloadsFolder = Str(cfgNode, "DownloadsFolder", _config.DownloadsFolder);
             _config.BorderedPrintsFolder = Str(cfgNode, "BorderedPrintsFolder", _config.BorderedPrintsFolder);
             _config.PrintshopFolder = Str(cfgNode, "PrintshopFolder", _config.PrintshopFolder);
@@ -880,10 +1107,12 @@ namespace LabTools
                     if (item is not JsonObject tObj) continue;
                     string name = tObj["Name"]?.GetValue<string>()?.Trim() ?? "";
                     string path = tObj["Path"]?.GetValue<string>()?.Trim() ?? "";
-                    bool isDual = tObj["IsDual"]?.GetValue<bool>() ?? false;
+                    bool isDualRaw = tObj["IsDual"]?.GetValue<bool>() ?? false;
+                    string layoutMode = NormalizeLayoutMode(tObj["LayoutMode"]?.GetValue<string>(), isDualRaw);
+                    bool isDual = layoutMode != "single";
                     string? dataUrl = tObj["ImageDataUrl"]?.GetValue<string>();
 
-                    // If user uploaded a new custom border PNG in the UI, persist it next to BorderedPrintsFolder
+                    // If user uploaded a new custom border PNG in browser-style file input, persist it next to BorderedPrintsFolder
                     if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(dataUrl) && dataUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
                     {
                         try
@@ -903,7 +1132,13 @@ namespace LabTools
 
                     if (!string.IsNullOrEmpty(name))
                     {
-                        templates.Add(new CustomTemplateRecord { Name = name, Path = path, IsDual = isDual });
+                        templates.Add(new CustomTemplateRecord
+                        {
+                            Name = name,
+                            Path = path,
+                            IsDual = isDual,
+                            LayoutMode = layoutMode
+                        });
                     }
                 }
                 _config.CustomTemplates = templates;
@@ -1085,6 +1320,17 @@ namespace LabTools
             DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyage);
             string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
             string printedDir = !string.IsNullOrWhiteSpace(_config.PrintedFolder) ? _config.PrintedFolder : @"Z:\Printed";
+
+            // 0. Instant <1ms hit from Live Incoming Order Capture store (retains snapshots after Pixels moves the .txt)
+            EnsureIncomingOrdersLoaded(refreshSharedIfChanged: true, currentVoyage);
+            if (_incomingOrdersById.TryGetValue(orderId, out CapturedIncomingOrder? incomingHit) && incomingHit != null)
+            {
+                DateTime capturedLocal = new DateTime(incomingHit.CapturedUtcTicks, DateTimeKind.Utc).ToLocalTime();
+                if (!cutoff.HasValue || capturedLocal >= cutoff.Value)
+                {
+                    return ToCabinOrderInfo(incomingHit);
+                }
+            }
 
             // 1. Instant <1ms hit from in-memory order index (covers YYYYMMDD\<OrderID>\<OrderID>.txt)
             var indexedHit = _orderCabinIndex.Values.FirstOrDefault(v =>
@@ -1532,30 +1778,45 @@ namespace LabTools
             string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
             string printedDir = !string.IsNullOrWhiteSpace(_config.PrintedFolder) ? _config.PrintedFolder : @"Z:\Printed";
 
-            if (!Directory.Exists(ordersDir))
+            string currentVoyageName = LabEngine.GetNetworkVoyage(_config);
+            DateTime? cruiseCutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyageName);
+            EnsureIncomingOrdersLoaded(refreshSharedIfChanged: true, currentVoyageName);
+
+            bool ordersDirExists = Directory.Exists(ordersDir);
+            if (!ordersDirExists && _incomingOrdersById.IsEmpty)
             {
                 throw new DirectoryNotFoundException("The Orders folder cannot be found at:\n" + ordersDir + "\n\nPlease check your Settings.");
             }
 
-            string currentVoyageName = LabEngine.GetNetworkVoyage(_config);
-            DateTime? cruiseCutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyageName);
             var sw = Stopwatch.StartNew();
 
             var list = new List<CabinOrderInfo>();
             var seenOrderIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             // 1. Ensure session index is ready (0 folder scans if already warmed up!)
-            EnsureSessionOrderIndexReady(ordersDir, cruiseCutoff, currentVoyageName, forceRefreshIfEmpty: false);
+            if (ordersDirExists)
+            {
+                EnsureSessionOrderIndexReady(ordersDir, cruiseCutoff, currentVoyageName, forceRefreshIfEmpty: false);
+            }
 
-            // 2. Filter in-memory index in < 1 millisecond
-            var matchingEntries = _orderCabinIndex.Values
+            // 2. Check Live Incoming captured snapshots first (<1ms, survives after Pixels moves the .txt)
+            var incomingMatches = _incomingOrdersById.Values
                 .Where(v => v.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase) &&
-                            (!cruiseCutoff.HasValue || v.OrderDate >= cruiseCutoff.Value))
+                            (!cruiseCutoff.HasValue || new DateTime(v.CapturedUtcTicks, DateTimeKind.Utc).ToLocalTime() >= cruiseCutoff.Value))
                 .OrderByDescending(v => v.OrderId, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            // If 0 matches in memory, do one quick delta refresh to pick up brand-new order folders
-            if (matchingEntries.Count == 0)
+            // 3. Filter in-memory Processed Orders index in < 1 millisecond
+            var matchingEntries = ordersDirExists
+                ? _orderCabinIndex.Values
+                    .Where(v => v.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase) &&
+                                (!cruiseCutoff.HasValue || v.OrderDate >= cruiseCutoff.Value))
+                    .OrderByDescending(v => v.OrderId, StringComparer.OrdinalIgnoreCase)
+                    .ToList()
+                : new List<OrderIndexEntry>();
+
+            // If 0 matches in memory (neither Processed nor Incoming), do one quick delta refresh to pick up brand-new order folders
+            if (ordersDirExists && matchingEntries.Count == 0 && incomingMatches.Count == 0)
             {
                 EnsureSessionOrderIndexReady(ordersDir, cruiseCutoff, currentVoyageName, forceRefreshIfEmpty: true);
                 matchingEntries = _orderCabinIndex.Values
@@ -1565,7 +1826,7 @@ namespace LabTools
                     .ToList();
             }
 
-            // 3. Parse full order details ONLY for the matching tickets (and cache parsed result)
+            // 4. Parse full order details ONLY for the matching Processed tickets (and cache parsed result)
             foreach (var entry in matchingEntries)
             {
                 try
@@ -1590,7 +1851,20 @@ namespace LabTools
                 catch { }
             }
 
-            // 4. Merge with current voyage Unified Print History (with 12:00 PM cruise cutoff)
+            // 5. Merge Live Incoming captured snapshots (deduplicated by OrderId — catches orders moved anywhere!)
+            foreach (var inc in incomingMatches)
+            {
+                try
+                {
+                    if (seenOrderIds.Add(inc.OrderId))
+                    {
+                        list.Add(ToCabinOrderInfo(inc));
+                    }
+                }
+                catch { }
+            }
+
+            // 6. Merge with current voyage Unified Print History (with 12:00 PM cruise cutoff)
             try
             {
                 string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config, currentVoyageName);
@@ -1629,7 +1903,18 @@ namespace LabTools
             var sorted = list.OrderByDescending(o => o.OrderId, StringComparer.OrdinalIgnoreCase).ToList();
             sw.Stop();
             double elapsedSec = sw.Elapsed.TotalSeconds;
-            int indexedCount = _orderCabinIndex.Count;
+
+            // Count unique indexed orders across both Processed and Live Incoming capture
+            var uniqueIndexedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var v in _orderCabinIndex.Values)
+            {
+                if (!string.IsNullOrEmpty(v.OrderId)) uniqueIndexedIds.Add(v.OrderId);
+            }
+            foreach (var k in _incomingOrdersById.Keys)
+            {
+                if (!string.IsNullOrEmpty(k)) uniqueIndexedIds.Add(k);
+            }
+            int indexedCount = uniqueIndexedIds.Count;
 
             string statusMsg = sorted.Count > 0
                 ? $"Found {sorted.Count} order(s) for Cabin {targetCabin} in {elapsedSec:F2}s (Indexed: {indexedCount}). Double-click an order to view photos."
@@ -2030,6 +2315,8 @@ namespace LabTools
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             _config.Save(syncAllFoldersAcrossPcs: false);
             _hasCompletedSessionOrderScan = false;
+            _lastSharedIncomingWriteTicks = 0;
+            EnsureIncomingOrdersLoaded(refreshSharedIfChanged: true, voyage);
             TriggerBackgroundOrderIndexWarmup();
             var history = LabEngine.ReadHistoryRecordsFromFile(LabEngine.GetUnifiedHistoryFilePath(_config, voyage));
             return new { config = SerializeConfigForUi(_config), history };
@@ -2387,6 +2674,9 @@ namespace LabTools
 
             // 5. Processed Orders recursive *.txt watcher + one-time background index warmup (exact v3.92)
             SetupOrdersIndexWatcher();
+
+            // 6. Live Incoming Orders capture watcher + lightweight 300ms SMB poller
+            SetupIncomingOrdersWatcher();
         }
 
         private void SetupOrdersIndexWatcher()
@@ -2440,6 +2730,370 @@ namespace LabTools
             catch { }
         }
 
+        // ========================================================================
+        // LIVE INCOMING ORDERS CAPTURE (NON-LOCKING FSW + 300ms SMB POLLER)
+        // ========================================================================
+        private static string GetLocalIncomingOrdersCachePath()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabTools");
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "incoming_orders_cache.json");
+        }
+
+        private string GetSharedIncomingOrdersCachePath(string? voyageOverride = null)
+        {
+            string masterDir = AppConfig.ResolveMasterDirectoryPath(_config.MasterSyncFolder);
+            string voyage = LabEngine.SanitizePathToken(
+                string.IsNullOrWhiteSpace(voyageOverride) ? LabEngine.GetNetworkVoyage(_config) : voyageOverride,
+                "ACTIVE"
+            ).ToUpperInvariant();
+            return Path.Combine(masterDir, $"IncomingOrders_{voyage}.json");
+        }
+
+        private CabinOrderInfo ToCabinOrderInfo(CapturedIncomingOrder inc)
+        {
+            var resolvedPaths = new List<string>();
+            if (inc.FilePaths != null)
+            {
+                foreach (string fp in inc.FilePaths)
+                {
+                    if (string.IsNullOrWhiteSpace(fp)) continue;
+                    resolvedPaths.Add(ResolvePhotoPath(fp));
+                }
+            }
+            return new CabinOrderInfo
+            {
+                OrderId = inc.OrderId,
+                Cabin = inc.Cabin,
+                PrintSize = inc.PrintSize,
+                OrderType = string.IsNullOrWhiteSpace(inc.OrderType) ? "Package" : inc.OrderType,
+                Qty = Math.Max(1, inc.Qty),
+                SourcePath = inc.SourcePath,
+                FilePaths = resolvedPaths
+            };
+        }
+
+        private void MergeIncomingOrdersFromJsonFile(string filePath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+                string raw = Program.SafeReadAllText(filePath);
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                var items = JsonSerializer.Deserialize<List<CapturedIncomingOrder>>(raw, JsonOptions);
+                if (items == null) return;
+                foreach (var item in items)
+                {
+                    if (item == null || string.IsNullOrWhiteSpace(item.OrderId) || string.IsNullOrWhiteSpace(item.Cabin))
+                        continue;
+                    _incomingOrdersById.AddOrUpdate(
+                        item.OrderId,
+                        item,
+                        (_, existing) =>
+                        {
+                            // Keep newer or richer photo-path record
+                            int existingCount = existing.FilePaths?.Count ?? 0;
+                            int incomingCount = item.FilePaths?.Count ?? 0;
+                            if (incomingCount > existingCount) return item;
+                            if (incomingCount == existingCount && item.CapturedUtcTicks > existing.CapturedUtcTicks) return item;
+                            return existing;
+                        }
+                    );
+                }
+            }
+            catch { }
+        }
+
+        private void EnsureIncomingOrdersLoaded(bool refreshSharedIfChanged, string? voyageOverride = null)
+        {
+            lock (_incomingDiskLock)
+            {
+                if (!_isIncomingCacheLoaded)
+                {
+                    _isIncomingCacheLoaded = true;
+                    MergeIncomingOrdersFromJsonFile(GetLocalIncomingOrdersCachePath());
+                }
+
+                if (refreshSharedIfChanged)
+                {
+                    try
+                    {
+                        string sharedPath = GetSharedIncomingOrdersCachePath(voyageOverride);
+                        if (File.Exists(sharedPath))
+                        {
+                            long ticks = File.GetLastWriteTimeUtc(sharedPath).Ticks;
+                            if (ticks != _lastSharedIncomingWriteTicks)
+                            {
+                                _lastSharedIncomingWriteTicks = ticks;
+                                MergeIncomingOrdersFromJsonFile(sharedPath);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        private void ScheduleSaveIncomingOrdersCache()
+        {
+            if (_isDisposing) return;
+            try
+            {
+                _incomingSaveDebounce?.Dispose();
+                _incomingSaveDebounce = new System.Threading.Timer(_ =>
+                {
+                    SaveIncomingOrdersCacheToDisk();
+                }, null, 1200, Timeout.Infinite);
+            }
+            catch { }
+        }
+
+        private void SaveIncomingOrdersCacheToDisk()
+        {
+            lock (_incomingDiskLock)
+            {
+                try
+                {
+                    string currentVoyage = LabEngine.GetNetworkVoyage(_config);
+                    DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyage);
+                    long pruneFloorUtcTicks = cutoff.HasValue
+                        ? cutoff.Value.AddDays(-14).ToUniversalTime().Ticks
+                        : DateTime.UtcNow.AddDays(-21).Ticks;
+
+                    // Merge any records written by other lab PCs before saving back
+                    string sharedPath = GetSharedIncomingOrdersCachePath(currentVoyage);
+                    if (File.Exists(sharedPath))
+                    {
+                        MergeIncomingOrdersFromJsonFile(sharedPath);
+                    }
+
+                    var allRecent = _incomingOrdersById.Values
+                        .Where(v => v.CapturedUtcTicks >= pruneFloorUtcTicks && !string.IsNullOrWhiteSpace(v.OrderId))
+                        .OrderByDescending(v => v.CapturedUtcTicks)
+                        .ToList();
+
+                    string localPath = GetLocalIncomingOrdersCachePath();
+                    string localTmp = localPath + ".tmp";
+                    string localJson = JsonSerializer.Serialize(allRecent, JsonOptions);
+                    File.WriteAllText(localTmp, localJson, Encoding.UTF8);
+                    if (File.Exists(localPath)) File.Delete(localPath);
+                    File.Move(localTmp, localPath);
+
+                    // Save compact per-voyage shared hidden mirror in Master Sync folder
+                    var voyageItems = allRecent
+                        .Where(v => string.IsNullOrWhiteSpace(v.Voyage) ||
+                                    v.Voyage.Equals(currentVoyage, StringComparison.OrdinalIgnoreCase) ||
+                                    (!cutoff.HasValue || new DateTime(v.CapturedUtcTicks, DateTimeKind.Utc).ToLocalTime() >= cutoff.Value))
+                        .ToList();
+
+                    string? sharedDir = Path.GetDirectoryName(sharedPath);
+                    if (!string.IsNullOrWhiteSpace(sharedDir) && Directory.Exists(sharedDir))
+                    {
+                        string sharedTmp = sharedPath + "." + Environment.MachineName + ".tmp";
+                        string sharedJson = JsonSerializer.Serialize(voyageItems, JsonOptions);
+                        AppConfig.ClearHiddenAttributesForWrite(sharedTmp);
+                        File.WriteAllText(sharedTmp, sharedJson, Encoding.UTF8);
+                        AppConfig.ClearHiddenAttributesForWrite(sharedPath);
+                        if (File.Exists(sharedPath)) File.Delete(sharedPath);
+                        File.Move(sharedTmp, sharedPath);
+                        AppConfig.ApplySuperHiddenAttributes(sharedPath);
+                        _lastSharedIncomingWriteTicks = File.GetLastWriteTimeUtc(sharedPath).Ticks;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static string TryReadIncomingOrderTextNonLocking(string fullPath)
+        {
+            int[] backoffMs = { 35, 60, 100, 150 };
+            for (int attempt = 0; attempt <= backoffMs.Length; attempt++)
+            {
+                try
+                {
+                    using var fs = new FileStream(
+                        fullPath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete,
+                        4096,
+                        FileOptions.SequentialScan
+                    );
+                    using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                    string text = reader.ReadToEnd();
+                    if (!string.IsNullOrWhiteSpace(text))
+                        return text;
+                }
+                catch (FileNotFoundException)
+                {
+                    return string.Empty;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    return string.Empty;
+                }
+                catch (IOException)
+                {
+                    // File may still be flushing from Pixels; retry briefly without blocking Pixels
+                }
+                catch
+                {
+                    return string.Empty;
+                }
+
+                if (attempt < backoffMs.Length)
+                {
+                    Thread.Sleep(backoffMs[attempt]);
+                }
+            }
+            return string.Empty;
+        }
+
+        private void CaptureIncomingOrderFile(string fullPath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(fullPath) ||
+                    !fullPath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                long nowTicks = DateTime.UtcNow.Ticks;
+                if (_incomingRecentSeenTicks.TryGetValue(fullPath, out long lastSeenTicks) &&
+                    (nowTicks - lastSeenTicks) < TimeSpan.FromSeconds(4).Ticks)
+                {
+                    return;
+                }
+
+                string fullText = TryReadIncomingOrderTextNonLocking(fullPath);
+                if (string.IsNullOrWhiteSpace(fullText)) return;
+
+                string cabin = LabEngine.ExtractCabinFromText(fullText);
+                if (string.IsNullOrWhiteSpace(cabin)) return;
+
+                string orderId = Path.GetFileNameWithoutExtension(fullPath).Trim();
+                if (string.IsNullOrWhiteSpace(orderId)) return;
+
+                string printedDir = !string.IsNullOrWhiteSpace(_config.PrintedFolder) ? _config.PrintedFolder : @"Z:\Printed";
+                var parsed = LabEngine.ParseOrderFileContent(fullPath, orderId, cabin, fullText, printedDir);
+
+                _incomingRecentSeenTicks[fullPath] = nowTicks;
+
+                var captured = new CapturedIncomingOrder
+                {
+                    OrderId = parsed.OrderId,
+                    Cabin = parsed.Cabin,
+                    PrintSize = parsed.PrintSize,
+                    OrderType = string.IsNullOrWhiteSpace(parsed.OrderType) ? "Package" : parsed.OrderType,
+                    Qty = Math.Max(1, parsed.Qty),
+                    FilePaths = parsed.FilePaths ?? new List<string>(),
+                    SourcePath = fullPath,
+                    CapturedUtcTicks = nowTicks,
+                    Voyage = LabEngine.GetNetworkVoyage(_config)
+                };
+
+                _incomingOrdersById[captured.OrderId] = captured;
+                ScheduleSaveIncomingOrdersCache();
+            }
+            catch { }
+        }
+
+        private void PollIncomingOrdersFolderOnce(string incomingDir)
+        {
+            if (_isDisposing) return;
+            if (Interlocked.CompareExchange(ref _incomingPollBusy, 1, 0) != 0) return;
+
+            try
+            {
+                if (!Directory.Exists(incomingDir)) return;
+
+                foreach (string file in Directory.EnumerateFiles(incomingDir, "*.txt", SearchOption.TopDirectoryOnly))
+                {
+                    long nowTicks = DateTime.UtcNow.Ticks;
+                    if (_incomingRecentSeenTicks.TryGetValue(file, out long seenTicks) &&
+                        (nowTicks - seenTicks) < TimeSpan.FromSeconds(4).Ticks)
+                    {
+                        continue;
+                    }
+                    CaptureIncomingOrderFile(file);
+                }
+
+                // Periodically prune short-term dedup map
+                if (_incomingRecentSeenTicks.Count > 256)
+                {
+                    long cutoffTicks = DateTime.UtcNow.AddSeconds(-30).Ticks;
+                    foreach (var kv in _incomingRecentSeenTicks)
+                    {
+                        if (kv.Value < cutoffTicks)
+                        {
+                            _incomingRecentSeenTicks.TryRemove(kv.Key, out _);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _incomingPollBusy, 0);
+            }
+        }
+
+        private void SetupIncomingOrdersWatcher()
+        {
+            try
+            {
+                _incomingOrdersWatcher?.Dispose();
+                _incomingOrdersWatcher = null;
+                _incomingPollTimer?.Dispose();
+                _incomingPollTimer = null;
+
+                string currentVoyage = LabEngine.GetNetworkVoyage(_config);
+                _ = Task.Run(() => EnsureIncomingOrdersLoaded(refreshSharedIfChanged: true, currentVoyage));
+
+                string incomingDir = _config.GetEffectiveIncomingOrdersFolder();
+                if (string.IsNullOrWhiteSpace(incomingDir)) return;
+
+                if (Directory.Exists(incomingDir))
+                {
+                    _incomingOrdersWatcher = new FileSystemWatcher(incomingDir, "*.txt")
+                    {
+                        IncludeSubdirectories = false,
+                        InternalBufferSize = 65536,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
+                    };
+
+                    FileSystemEventHandler onIncomingFile = (s, e) =>
+                    {
+                        if (string.IsNullOrEmpty(e.FullPath)) return;
+                        _ = Task.Run(() => CaptureIncomingOrderFile(e.FullPath));
+                    };
+
+                    _incomingOrdersWatcher.Created += onIncomingFile;
+                    _incomingOrdersWatcher.Changed += onIncomingFile;
+                    _incomingOrdersWatcher.Renamed += (s, e) =>
+                    {
+                        if (!string.IsNullOrEmpty(e.FullPath))
+                        {
+                            _ = Task.Run(() => CaptureIncomingOrderFile(e.FullPath));
+                        }
+                    };
+                    // Deliberately NO Deleted handler: Pixels moves files out of Incoming in 0.3-3s,
+                    // and we retain the captured parsed snapshot in _incomingOrdersById permanently.
+                    _incomingOrdersWatcher.EnableRaisingEvents = true;
+                }
+
+                // Lightweight 300ms SMB backup poller guarantees sub-second files are captured even if SMB drops FSW events
+                _incomingPollTimer = new System.Threading.Timer(
+                    _ => PollIncomingOrdersFolderOnce(incomingDir),
+                    null,
+                    150,
+                    300
+                );
+            }
+            catch { }
+        }
+
         private void TriggerBackgroundOrderIndexWarmup()
         {
             string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
@@ -2462,19 +3116,25 @@ namespace LabTools
             _masterReloadDebounce?.Dispose();
             _hubRefreshDebounce?.Dispose();
             _canvasRefreshDebounce?.Dispose();
+            _incomingPollTimer?.Dispose();
+            _incomingSaveDebounce?.Dispose();
             _masterSyncWatcher?.Dispose();
             _downloadsWatcher?.Dispose();
             _printshopWatcher?.Dispose();
             _hubCanvasWatcher?.Dispose();
             _ordersIndexWatcher?.Dispose();
+            _incomingOrdersWatcher?.Dispose();
             _masterReloadDebounce = null;
             _hubRefreshDebounce = null;
             _canvasRefreshDebounce = null;
+            _incomingPollTimer = null;
+            _incomingSaveDebounce = null;
             _masterSyncWatcher = null;
             _downloadsWatcher = null;
             _printshopWatcher = null;
             _hubCanvasWatcher = null;
             _ordersIndexWatcher = null;
+            _incomingOrdersWatcher = null;
         }
     }
 }

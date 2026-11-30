@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FolderDown,
   HelpCircle,
@@ -12,6 +12,17 @@ import {
 } from 'lucide-react';
 import { ThemePalette } from '../types';
 import { APP_TITLE } from '../lib/configEngine';
+import { InteractiveBanana } from './InteractiveBanana';
+
+const DEFAULT_BANANA_QUOTE =
+  '1 banana a day means you’re counting down the cruises until sign-off with a fruit salad.';
+
+const BLAST_QUOTES = [
+  'BOOM! Instant fruit salad — sign-off countdown just jumped ahead by one cruise!',
+  'Peels everywhere! Looks like someone REALLY wants that sign-off already!',
+  'Banana down! Emergency fruit salad protocol engaged — hang in there till sign-off!',
+  'KABOOM! 10 clicks later and that banana officially signed off before you did!',
+];
 
 interface HelpModalProps {
   open: boolean;
@@ -89,7 +100,21 @@ const SHORTCUTS: { keys: string; action: string }[] = [
 ];
 
 export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) => {
+  const [isBananaBlasted, setIsBananaBlasted] = useState(false);
+  const [blastQuoteIndex, setBlastQuoteIndex] = useState(-1);
+
+  useEffect(() => {
+    if (!open) {
+      setIsBananaBlasted(false);
+    }
+  }, [open]);
+
   if (!open) return null;
+
+  const activeQuote =
+    isBananaBlasted && blastQuoteIndex >= 0
+      ? BLAST_QUOTES[blastQuoteIndex % BLAST_QUOTES.length]
+      : DEFAULT_BANANA_QUOTE;
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
@@ -240,11 +265,25 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
           </div>
 
           <div className="flex items-center gap-2 max-w-[340px] text-right shrink-0">
-            <span className="text-[18px] leading-none select-none shrink-0" aria-hidden="true">
-              🍌
-            </span>
-            <p className="text-[11px] leading-snug italic text-amber-200/90 font-medium">
-              1 banana a day means you’re counting down the cruises until sign-off with a fruit salad.
+            <div className="shrink-0">
+              <InteractiveBanana
+                onExplode={() => {
+                  setBlastQuoteIndex((prev) => (prev + 1) % BLAST_QUOTES.length);
+                  setIsBananaBlasted(true);
+                }}
+                onRespawn={() => {
+                  setIsBananaBlasted(false);
+                }}
+              />
+            </div>
+            <p
+              className={`text-[11px] leading-snug italic transition-colors duration-200 ${
+                isBananaBlasted
+                  ? 'text-orange-300 font-semibold'
+                  : 'text-amber-200/90 font-medium'
+              }`}
+            >
+              {activeQuote}
             </p>
           </div>
         </div>

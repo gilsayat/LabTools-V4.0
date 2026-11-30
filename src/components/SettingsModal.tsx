@@ -17,10 +17,15 @@ interface SettingsModalProps {
   onAlert: (title: string, message: string, variant?: 'info' | 'warning' | 'error') => void;
 }
 
-const FOLDER_FIELDS: { key: keyof AppConfig; label: string }[] = [
+const FOLDER_FIELDS: { key: keyof AppConfig; label: string; placeholder?: string }[] = [
   { key: 'MasterSyncFolder', label: 'Master Sync File/Folder:' },
   { key: 'PrintedFolder', label: 'Printed Folder:' },
   { key: 'OrdersFolder', label: 'Orders Folder:' },
+  {
+    key: 'IncomingOrdersFolder',
+    label: 'Incoming Orders:',
+    placeholder: 'Auto: <Orders Folder>\\Incoming',
+  },
   { key: 'DownloadsFolder', label: 'Downloads Folder:' },
   { key: 'ToPrintFolder', label: 'To Print Folder:' },
   { key: 'BorderedPrintsFolder', label: 'Bordered Prints:' },
@@ -198,7 +203,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* HotFolder Path Rows */}
         <div className="px-5 py-3 overflow-y-auto lab-scroll space-y-2 flex-1">
-          {FOLDER_FIELDS.map(({ key, label }) => {
+          {FOLDER_FIELDS.map(({ key, label, placeholder }) => {
             const desktopHost = isWebView2Host();
             return (
               <div
@@ -213,6 +218,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <input
                   type="text"
                   value={String(draft[key] ?? '')}
+                  placeholder={placeholder}
                   onChange={(e) => handleFieldChange(key, e.target.value)}
                   className="h-[27px] px-2.5 rounded border text-[12px] font-mono outline-none min-w-0"
                   style={{

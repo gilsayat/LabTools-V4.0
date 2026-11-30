@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   AppConfig,
+  BorderLayoutMode,
   CabinOrderInfo,
   FileItem,
   HistoryRecord,
@@ -31,6 +32,7 @@ import {
   getEffectiveRule,
   getThemePalette,
   loadConfig,
+  resolveTemplateLayoutMode,
   sanitizePathToken,
   saveConfig,
 } from './lib/configEngine';
@@ -78,6 +80,9 @@ const IMAGE_EXT_REGEX = /\.(jpe?g|png|bmp|gif|tiff?|webp)$/i;
 const ORDER_SEARCH_REGEX = /^\d{7,8}$/;
 const CABIN_SEARCH_REGEX = /^\d{4,5}$/;
 const EXACT_PHOTO_REGEX = /^[pP]\d{6,12}$/;
+const DEFAULT_PORTHOLE_8IN_PATH =
+  'z:\\photolab\\poborders\\digital borders unzip\\misc\\PORTHOLE.png';
+const DEFAULT_MINI_PORTHOLE_PATH = 'Z:\\PhotoLab\\Borders\\Misc\\MiniPorthole.png';
 
 function toNativePhotoUrl(fullPath: string): string {
   return `https://labtools.local/local-photo?path=${encodeURIComponent(fullPath)}`;
@@ -118,12 +123,21 @@ interface NativeCanvasResponse {
   statusMessage: string;
 }
 
+interface NativeResolveBorderResponse {
+  found: boolean;
+  cancelled?: boolean;
+  browsed?: boolean;
+  path?: string;
+  previewUrl?: string;
+}
+
 interface BorderQueueState {
   items: FileItem[];
   index: number;
   flattenedItems: FileItem[];
   borderUrl: string;
-  isDual: boolean;
+  borderPath?: string;
+  layoutMode: BorderLayoutMode;
   prefix: string;
   printSize: string;
   orderType: string;
@@ -1364,24 +1378,61 @@ export default function App() {
     const activeOrderType = orderType.trim() || 'Manual Order';
     const safeQty = Math.max(1, printQty);
 
-    const proceedPrintDispatch = () => {
+    const proceedPrintDispatch = async () => {
       if (isCustomTemplate || isPortHole || isMiniPortHole) {
-        const isDual = isCustomTemplate ? !!customTpl?.IsDual : isMiniPortHole;
-        const borderUrl =
-          (isCustomTemplate && customTpl?.ImageDataUrl) ||
-          generateBuiltInBorderPng(isDual);
+        const layoutMode: BorderLayoutMode = isCustomTemplate
+          ? resolveTemplateLayoutMode(customTpl)
+          : isMiniPortHole
+          ? 'dual-auto'
+          : 'single';
+        const expectedPath = isCustomTemplate
+          ? (customTpl?.Path || '').trim()
+          : isMiniPortHole
+          ? DEFAULT_MINI_PORTHOLE_PATH
+          : DEFAULT_PORTHOLE_8IN_PATH;
         const prefix = isCustomTemplate
           ? 'CUSTOM_'
           : isMiniPortHole
           ? 'MINIPORTHOLE_'
           : 'PORTHOLE_';
 
+        let borderUrl = '';
+        let borderPath = expectedPath;
+
+        if (isNativeDesktop) {
+          try {
+            const resolved = await invokeNative<NativeResolveBorderResponse>('resolveBorderFile', {
+              expectedPath,
+              borderLabel: activeSize,
+              forceBrowse: false,
+            });
+            if (!resolved || !resolved.found || !resolved.previewUrl) {
+              setStatusMessage('Print job cancelled — border PNG was not selected.');
+              return;
+            }
+            borderUrl = resolved.previewUrl;
+            borderPath = resolved.path || expectedPath;
+          } catch (err) {
+            showAlert(
+              'Border Load Error',
+              err instanceof Error ? err.message : 'Unable to locate the border PNG file.',
+              'error'
+            );
+            return;
+          }
+        } else {
+          borderUrl =
+            (isCustomTemplate && customTpl?.ImageDataUrl) ||
+            generateBuiltInBorderPng(layoutMode !== 'single');
+        }
+
         setBorderQueue({
           items: checkedFiles,
           index: 0,
           flattenedItems: [],
           borderUrl,
-          isDual,
+          borderPath,
+          layoutMode,
           prefix,
           printSize: activeSize,
           orderType: activeOrderType,
@@ -1436,13 +1487,13 @@ export default function App() {
           `Photo(s): ${overlappingNames.join(', ')}\n\n` +
           `Do you still want to send this print job?`,
         () => {
-          proceedPrintDispatch();
+          void proceedPrintDispatch();
         }
       );
       return;
     }
 
-    proceedPrintDispatch();
+    void proceedPrintDispatch();
   };
 
   const handleBorderApply = (flattenedDataUrl: string) => {
@@ -3461,10 +3512,40 @@ export default function App() {
           (activeBorderPhoto ? resolvePreviewUrlForPath(activeBorderPhoto.FullPath) || '' : '')
         }
         borderUrl={borderQueue?.borderUrl || ''}
-        isDualPhoto={!!borderQueue?.isDual}
+        borderPath={borderQueue?.borderPath}
+        layoutMode={borderQueue?.layoutMode || 'single'}
         currentStepIndex={borderQueue?.index || 0}
         totalSteps={borderQueue?.items.length || 1}
         onApply={handleBorderApply}
+        onBrowseBorder={
+          isNativeDesktop && borderQueue
+            ? async () => {
+                try {
+                  const picked = await invokeNative<NativeResolveBorderResponse>(
+                    'resolveBorderFile',
+                    {
+                      expectedPath: borderQueue.borderPath || '',
+                      borderLabel: borderQueue.printSize,
+                      forceBrowse: true,
+                    }
+                  );
+                  if (picked && picked.found && picked.previewUrl) {
+                    setBorderQueue((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            borderUrl: picked.previewUrl!,
+                            borderPath: picked.path || prev.borderPath,
+                          }
+                        : prev
+                    );
+                  }
+                } catch {
+                  // user cancelled or unavailable
+                }
+              }
+            : undefined
+        }
         onCancel={() => {
           setBorderQueue(null);
           setStatusMessage('Print job cancelled during border adjustment.');

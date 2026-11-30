@@ -533,6 +533,21 @@ namespace LabTools
             return string.Empty;
         }
 
+        public static string ExtractCabinFromText(string fullText)
+        {
+            if (string.IsNullOrWhiteSpace(fullText)) return string.Empty;
+            using var reader = new StringReader(fullText);
+            for (int i = 0; i < 40; i++)
+            {
+                string? line = reader.ReadLine();
+                if (line == null) break;
+                var cm = CabinMatchRegex.Match(line);
+                if (cm.Success) return cm.Groups[1].Value.Trim();
+            }
+            var fallback = CabinMatchRegex.Match(fullText);
+            return fallback.Success ? fallback.Groups[1].Value.Trim() : string.Empty;
+        }
+
         public static bool ShouldSkipSubfolderDuringOrderScan(DirectoryInfo sd, DateTime? cruiseCutoff)
         {
             string name = sd.Name;
