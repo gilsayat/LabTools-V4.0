@@ -2405,7 +2405,7 @@ namespace LabTools
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
                 };
 
-                FileSystemEventHandler onCreatedOrChanged = (_, e) =>
+                FileSystemEventHandler onCreatedOrChanged = (s, e) =>
                 {
                     if (string.IsNullOrEmpty(e.FullPath)) return;
                     _ = Task.Run(() => IndexSingleOrderTicketFile(e.FullPath));
@@ -2413,7 +2413,7 @@ namespace LabTools
 
                 _ordersIndexWatcher.Created += onCreatedOrChanged;
                 _ordersIndexWatcher.Changed += onCreatedOrChanged;
-                _ordersIndexWatcher.Renamed += (_, e) =>
+                _ordersIndexWatcher.Renamed += (s, e) =>
                 {
                     if (!string.IsNullOrEmpty(e.OldFullPath))
                     {
@@ -2425,7 +2425,7 @@ namespace LabTools
                         _ = Task.Run(() => IndexSingleOrderTicketFile(e.FullPath));
                     }
                 };
-                _ordersIndexWatcher.Deleted += (_, e) =>
+                _ordersIndexWatcher.Deleted += (s, e) =>
                 {
                     if (!string.IsNullOrEmpty(e.FullPath))
                     {
