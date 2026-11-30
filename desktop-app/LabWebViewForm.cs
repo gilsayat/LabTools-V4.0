@@ -416,7 +416,7 @@ namespace LabTools
         {
             if (string.IsNullOrEmpty(query)) return string.Empty;
             string trimmed = query.TrimStart('?');
-            foreach (string part in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            foreach (string part in trimmed.Split(new[] { '&' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 int eq = part.IndexOf('=');
                 if (eq <= 0) continue;
@@ -622,12 +622,10 @@ namespace LabTools
             using var dlg = new FolderBrowserDialog
             {
                 Description = title,
-                UseDescriptionForTitle = true,
                 ShowNewFolderButton = true
             };
             if (!string.IsNullOrWhiteSpace(currentPath) && Directory.Exists(currentPath))
             {
-                dlg.InitialDirectory = currentPath;
                 dlg.SelectedPath = currentPath;
             }
             return dlg.ShowDialog(this) == DialogResult.OK ? dlg.SelectedPath : null;
@@ -1647,7 +1645,7 @@ namespace LabTools
                 throw new DirectoryNotFoundException($"{machine} hotfolder is offline:\n{machineFolder}");
 
             string cleanSize = printSize.Replace(" + Auto 4W", "").Replace(" (Canvas Copy)", "").Replace(" (canvas copy)", "").Trim();
-            bool appendAuto4W = printSize.Contains("+ Auto 4W", StringComparison.OrdinalIgnoreCase);
+            bool appendAuto4W = printSize.IndexOf("+ Auto 4W", StringComparison.OrdinalIgnoreCase) >= 0;
             int totalQty = int.TryParse(qtyStr, out int q) ? q : 1;
             int perPhotoQty = Math.Max(1, totalQty / Math.Max(1, fileNames.Count));
 

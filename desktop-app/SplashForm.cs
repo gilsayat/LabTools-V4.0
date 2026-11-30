@@ -11,19 +11,26 @@ namespace LabTools
 {
     /// <summary>
     /// Instant, borderless, per-pixel transparent floating logo splash window.
-    /// Uses Win32 WS_EX_LAYERED + UpdateLayeredWindow so ONLY the glowing logo badge,
-    /// camera viewfinder focus-lock brackets, aperture flash ring, diagonal light sweep,
-    /// and drop-shadowed typography float cleanly over the Windows desktop — zero black box,
-    /// zero card frame, and zero full-window backdrop while WebView2 initializes invisibly.
+    /// Uses Win32 WS_EX_LAYERED + UpdateLayeredWindow with exact GraphicsUnit.Pixel typography
+    /// and dynamically measured line spacing so Stage 1 and Stage 2 text can never overlap
+    /// at any Windows DPI scale (100%–200%+).
     /// </summary>
     public sealed class SplashForm : Form
     {
-        private const int LogicalWidth = 440;
-        private const int LogicalHeight = 290;
+        private const int LogicalWidth = 460;
+        private const int LogicalHeight = 320;
+        private const float BadgeCenterY = -44f;
 
-        private const int StageSwitchMs = 1080;
-        private const int CrossfadeMs = 240;
-        private const int MinDisplayMs = 2420;
+        // Sequential non-overlapping timeline:
+        //   0..920ms   : Stage 1 (pixels) crisp full opacity
+        //   920..1100ms: Stage 1 fades cleanly out to 0
+        //   1000..1520ms: Aperture pulse ring blooms concentrically around badge
+        //   1140..2420ms: Stage 2 (Lt Lab Tools v4.1) glides cleanly in
+        private const int Stage1FadeStartMs = 920;
+        private const int Stage1FadeEndMs = 1100;
+        private const int Stage2StartMs = 1140;
+        private const int Stage2FadeInMs = 220;
+        private const int MinDisplayMs = 2440;
         private const int MaxWaitMs = 7000;
         private const int FadeOutDurationMs = 220;
 
@@ -190,8 +197,8 @@ namespace LabTools
         private void ApplyDpiBounds()
         {
             _dpiScale = Math.Max(1.0f, DeviceDpi / 96.0f);
-            _pixelWidth = Math.Max(240, (int)Math.Round(LogicalWidth * _dpiScale));
-            _pixelHeight = Math.Max(180, (int)Math.Round(LogicalHeight * _dpiScale));
+            _pixelWidth = Math.Max(260, (int)Math.Round(LogicalWidth * _dpiScale));
+            _pixelHeight = Math.Max(200, (int)Math.Round(LogicalHeight * _dpiScale));
 
             Screen screen = Screen.PrimaryScreen ?? Screen.AllScreens[0];
             Rectangle wa = screen.WorkingArea;
@@ -211,7 +218,7 @@ namespace LabTools
 
             if (_fadingOut)
             {
-                float fadeT = Math.Clamp((elapsed - _fadeOutStartMs) / (float)FadeOutDurationMs, 0f, 1f);
+                float fadeT = ClampFloat((elapsed - _fadeOutStartMs) / (float)FadeOutDurationMs, 0f, 1f);
                 float masterAlpha = 1f - EaseOutCubic(fadeT);
                 RenderCurrentFrame(elapsed, masterAlpha);
                 if (fadeT >= 1f)
@@ -222,7 +229,7 @@ namespace LabTools
                 return;
             }
 
-            float entryT = Math.Clamp(elapsed / 220f, 0f, 1f);
+            float entryT = ClampFloat(elapsed / 200f, 0f, 1f);
             float masterIn = EaseOutCubic(entryT);
             RenderCurrentFrame(elapsed, masterIn);
 
@@ -249,6 +256,8 @@ namespace LabTools
             if (IsDisposed || !IsHandleCreated) return;
 
             using var bmp = new Bitmap(_pixelWidth, _pixelHeight, PixelFormat.Format32bppPArgb);
+            bmp.SetResolution(96f, 96f);
+
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.Transparent);
@@ -258,34 +267,39 @@ namespace LabTools
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.ScaleTransform(_dpiScale, _dpiScale);
 
-                float crossT = Math.Clamp((elapsedMs - StageSwitchMs) / (float)CrossfadeMs, 0f, 1f);
-                float s1Alpha = 1f - EaseInOutCubic(crossT);
-                float s2Alpha = EaseInOutCubic(crossT);
-
-                // Expanding optical aperture ring flash right across the Stage 1 -> Stage 2 morph
-                float pulseT = (elapsedMs - (StageSwitchMs - 80)) / 520f;
+                // Expanding optical aperture ring flash concentrically around badge center
+                float pulseT = (elapsedMs - 1000f) / 520f;
                 if (pulseT > 0f && pulseT < 1f)
                 {
                     DrawAperturePulse(g, pulseT);
                 }
 
-                if (s1Alpha > 0.01f)
+                // Stage 1: completely fades out to 0 BEFORE Stage 2 starts (zero text overlap)
+                if (elapsedMs < Stage1FadeEndMs)
                 {
-                    float snapT = Math.Clamp(elapsedMs / 420f, 0f, 1f);
-                    float scale = (0.85f + 0.15f * EaseOutBack(snapT)) * (1.0f - 0.05f * crossT);
-                    DrawStage1Pixels(g, elapsedMs, s1Alpha, scale);
+                    float fadeOutT = ClampFloat((elapsedMs - Stage1FadeStartMs) / (float)(Stage1FadeEndMs - Stage1FadeStartMs), 0f, 1f);
+                    float s1Alpha = 1f - EaseInOutCubic(fadeOutT);
+                    if (s1Alpha > 0.01f)
+                    {
+                        float snapT = ClampFloat(elapsedMs / 400f, 0f, 1f);
+                        float scale = (0.86f + 0.14f * EaseOutBack(snapT)) * (1.0f - 0.05f * fadeOutT);
+                        DrawStage1Pixels(g, elapsedMs, s1Alpha, scale);
+                    }
                 }
-
-                if (s2Alpha > 0.01f)
+                else if (elapsedMs >= Stage2StartMs)
                 {
-                    long s2Elapsed = Math.Max(0, elapsedMs - StageSwitchMs);
-                    float snapT = Math.Clamp(s2Elapsed / 420f, 0f, 1f);
-                    float scale = 0.88f + 0.12f * EaseOutBack(snapT);
-                    DrawStage2LabTools(g, s2Elapsed, s2Alpha, scale);
+                    long s2Elapsed = elapsedMs - Stage2StartMs;
+                    float s2Alpha = EaseOutCubic(ClampFloat(s2Elapsed / (float)Stage2FadeInMs, 0f, 1f));
+                    if (s2Alpha > 0.01f)
+                    {
+                        float snapT = ClampFloat(s2Elapsed / 400f, 0f, 1f);
+                        float scale = 0.88f + 0.12f * EaseOutBack(snapT);
+                        DrawStage2LabTools(g, s2Elapsed, s2Alpha, scale);
+                    }
                 }
             }
 
-            ApplyLayeredBitmap(bmp, (byte)Math.Clamp((int)Math.Round(masterOpacity * 255f), 0, 255));
+            ApplyLayeredBitmap(bmp, (byte)ClampInt((int)Math.Round(masterOpacity * 255f), 0, 255));
         }
 
         private static void DrawAperturePulse(Graphics g, float t)
@@ -294,11 +308,11 @@ namespace LabTools
             try
             {
                 float cx = LogicalWidth / 2f;
-                float cy = LogicalHeight / 2f - 40f;
+                float cy = LogicalHeight / 2f + BadgeCenterY;
                 float eased = EaseOutCubic(t);
-                float radius = 44f + eased * 68f;
-                float alpha = (t < 0.28f ? t / 0.28f : 1f - (t - 0.28f) / 0.72f);
-                alpha = Math.Clamp(alpha, 0f, 1f);
+                float radius = 44f + eased * 66f;
+                float alpha = t < 0.28f ? t / 0.28f : 1f - (t - 0.28f) / 0.72f;
+                alpha = ClampFloat(alpha, 0f, 1f);
 
                 RectangleF ringRect = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
                 using (var outerGlow = new Pen(Color.FromArgb(ClampAlpha(alpha * 95f), 217, 70, 239), 7f))
@@ -316,29 +330,28 @@ namespace LabTools
 
         private static void DrawFocusBrackets(Graphics g, long stageElapsedMs, float alpha, Color accentColor)
         {
-            float lockT = Math.Clamp(stageElapsedMs / 460f, 0f, 1f);
-            float spread = (1f - EaseOutBack(lockT)) * 24f;
-            float bracketAlpha = alpha * Math.Clamp(stageElapsedMs / 180f, 0f, 1f);
+            float lockT = ClampFloat(stageElapsedMs / 440f, 0f, 1f);
+            float spread = Math.Max(-2f, (1f - EaseOutBack(lockT)) * 16f);
+            float bracketAlpha = alpha * ClampFloat(stageElapsedMs / 160f, 0f, 1f);
             if (bracketAlpha <= 0.01f) return;
 
-            // Brief bright autofocus lock flash around 340-520ms
             float flashBoost = 0f;
-            if (stageElapsedMs >= 300 && stageElapsedMs <= 560)
+            if (stageElapsedMs >= 280 && stageElapsedMs <= 540)
             {
-                float ft = (stageElapsedMs - 300f) / 260f;
+                float ft = (stageElapsedMs - 280f) / 260f;
                 flashBoost = (float)Math.Sin(ft * Math.PI);
             }
 
-            float half = 71f + spread;
-            float topY = -35f - half;
-            float botY = -35f + half;
+            float half = 70f + spread;
+            float topY = BadgeCenterY - half;
+            float botY = BadgeCenterY + half;
             float leftX = -half;
             float rightX = half;
-            float arm = 17f;
+            float arm = 16f;
 
             using var glowPen = new Pen(
                 Color.FromArgb(ClampAlpha(bracketAlpha * (85f + flashBoost * 95f)), accentColor),
-                4.8f
+                4.5f
             )
             {
                 StartCap = LineCap.Round,
@@ -363,7 +376,6 @@ namespace LabTools
                 g.DrawLines(corePen, pts);
             }
 
-            // Top-Left, Top-Right, Bottom-Left, Bottom-Right camera AF brackets
             StrokeCorner(new PointF(leftX, topY + arm), new PointF(leftX, topY), new PointF(leftX + arm, topY));
             StrokeCorner(new PointF(rightX - arm, topY), new PointF(rightX, topY), new PointF(rightX, topY + arm));
             StrokeCorner(new PointF(leftX, botY - arm), new PointF(leftX, botY), new PointF(leftX + arm, botY));
@@ -372,8 +384,8 @@ namespace LabTools
 
         private static void DrawDiagonalSheen(Graphics g, GraphicsPath clipPath, RectangleF innerRect, long stageElapsedMs, float alpha)
         {
-            const float sweepStart = 280f;
-            const float sweepDuration = 720f;
+            const float sweepStart = 240f;
+            const float sweepDuration = 680f;
             float t = (stageElapsedMs - sweepStart) / sweepDuration;
             if (t <= 0f || t >= 1f) return;
 
@@ -422,7 +434,7 @@ namespace LabTools
             try
             {
                 float cx = LogicalWidth / 2f;
-                float cy = LogicalHeight / 2f - 4f;
+                float cy = LogicalHeight / 2f;
                 g.TranslateTransform(cx, cy);
 
                 // Camera viewfinder focus-lock brackets around badge
@@ -431,20 +443,19 @@ namespace LabTools
                 GraphicsState badgeState = g.Save();
                 try
                 {
-                    g.TranslateTransform(0f, -35f);
+                    g.TranslateTransform(0f, BadgeCenterY);
                     g.ScaleTransform(scale, scale);
-                    g.TranslateTransform(0f, 35f);
 
                     // Soft radial ambient glow behind squircle
                     DrawRadialGlow(
                         g,
-                        new RectangleF(-102f, -137f, 204f, 204f),
+                        new RectangleF(-102f, -102f, 204f, 204f),
                         Color.FromArgb(ClampAlpha(alpha * 118f), 56, 189, 248),
                         Color.FromArgb(ClampAlpha(alpha * 56f), 236, 72, 153)
                     );
 
                     // Drop shadow under squircle
-                    RectangleF shadowRect = new RectangleF(-58f, -84f, 116f, 116f);
+                    RectangleF shadowRect = new RectangleF(-58f, -52f, 116f, 116f);
                     using (GraphicsPath shadowPath = CreateRoundedRect(shadowRect, 26f))
                     using (var shadowBrush = new PathGradientBrush(shadowPath))
                     {
@@ -453,8 +464,8 @@ namespace LabTools
                         g.FillPath(shadowBrush, shadowPath);
                     }
 
-                    // Spectrum gradient rim squircle (112x112 centered at y=-35)
-                    RectangleF outerRect = new RectangleF(-56f, -91f, 112f, 112f);
+                    // Spectrum gradient rim squircle (112x112 centered at 0,0)
+                    RectangleF outerRect = new RectangleF(-56f, -56f, 112f, 112f);
                     using (GraphicsPath outerPath = CreateRoundedRect(outerRect, 25f))
                     using (var rimBrush = new LinearGradientBrush(
                         outerRect,
@@ -477,7 +488,7 @@ namespace LabTools
                     }
 
                     // Obsidian inner squircle
-                    RectangleF innerRect = new RectangleF(-53.4f, -88.4f, 106.8f, 106.8f);
+                    RectangleF innerRect = new RectangleF(-53.4f, -53.4f, 106.8f, 106.8f);
                     using (GraphicsPath innerPath = CreateRoundedRect(innerRect, 22.5f))
                     {
                         using (var innerBrush = new LinearGradientBrush(
@@ -489,16 +500,16 @@ namespace LabTools
                             g.FillPath(innerBrush, innerPath);
                         }
 
-                        // "pixels" wordmark inside squircle
-                        using (var pixelsFont = new Font("Segoe UI", 21.5f, FontStyle.Bold, GraphicsUnit.Point))
+                        // "pixels" wordmark (exact logical pixels -> zero DPI double-scaling)
+                        using (var pixelsFont = new Font("Segoe UI", 27f, FontStyle.Bold, GraphicsUnit.Pixel))
                         using (var whiteBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 255, 255, 255)))
                         using (var sf = CreateCenterFormat())
                         {
-                            g.DrawString("pixels", pixelsFont, whiteBrush, new RectangleF(-52f, -74f, 104f, 36f), sf);
+                            g.DrawString("pixels", pixelsFont, whiteBrush, new RectangleF(-52f, -34f, 104f, 32f), sf);
                         }
 
                         // 6-color photographic spectrum bar sweeping left-to-right
-                        float barSweep = EaseOutCubic(Math.Clamp((elapsedMs - 110f) / 420f, 0f, 1f));
+                        float barSweep = EaseOutCubic(ClampFloat((elapsedMs - 100f) / 400f, 0f, 1f));
                         Color[] barColors =
                         {
                             Color.FromArgb(ClampAlpha(alpha * 255f), 239, 68, 68),
@@ -509,7 +520,7 @@ namespace LabTools
                             Color.FromArgb(ClampAlpha(alpha * 255f), 168, 85, 247)
                         };
                         float barX = -41f;
-                        float barY = -31f;
+                        float barY = 4f;
                         float totalBarW = 82f * barSweep;
                         float segW = 82f / 6f;
                         if (totalBarW > 0.5f)
@@ -530,12 +541,12 @@ namespace LabTools
                             }
                         }
 
-                        // "LAB TECHNICIAN" caption inside squircle
-                        using (var subIconFont = new Font("Segoe UI", 6.2f, FontStyle.Bold, GraphicsUnit.Point))
+                        // "LAB TECHNICIAN" caption cleanly below spectrum bar
+                        using (var subIconFont = new Font("Segoe UI", 8.5f, FontStyle.Bold, GraphicsUnit.Pixel))
                         using (var subIconBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 235f), 203, 213, 225)))
                         using (var sf = CreateCenterFormat())
                         {
-                            g.DrawString("LAB TECHNICIAN", subIconFont, subIconBrush, new RectangleF(-50f, -19f, 100f, 18f), sf);
+                            g.DrawString("LAB TECHNICIAN", subIconFont, subIconBrush, new RectangleF(-50f, 18f, 100f, 16f), sf);
                         }
 
                         // Diagonal glossy specular light sweep across the squircle
@@ -547,32 +558,36 @@ namespace LabTools
                     g.Restore(badgeState);
                 }
 
-                // Floating drop-shadowed typography gliding gently upward
-                float textT = EaseOutCubic(Math.Clamp((elapsedMs - 90f) / 380f, 0f, 1f));
+                // Floating drop-shadowed typography with dynamically measured vertical separation
+                float textT = EaseOutCubic(ClampFloat((elapsedMs - 80f) / 360f, 0f, 1f));
                 float textDy = (1f - textT) * 10f;
                 float textAlpha = alpha * textT;
 
                 if (textAlpha > 0.01f)
                 {
-                    DrawShadowedText(
+                    using var titleFont = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var subFont = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+
+                    float titleH = titleFont.GetHeight(g);
+                    float subH = subFont.GetHeight(g);
+                    float titleY = 48f + textDy;
+                    float subY = titleY + titleH + 6f;
+
+                    DrawShadowedTextFont(
                         g,
                         "Created by Gil",
-                        "Segoe UI",
-                        19f,
-                        FontStyle.Bold,
+                        titleFont,
                         Color.FromArgb(ClampAlpha(textAlpha * 255f), 255, 255, 255),
-                        new RectangleF(-195f, 44f + textDy, 390f, 34f),
+                        new RectangleF(-210f, titleY, 420f, titleH + 4f),
                         textAlpha
                     );
 
-                    DrawShadowedText(
+                    DrawShadowedTextFont(
                         g,
                         "Inspired by Hassan / MTP",
-                        "Segoe UI",
-                        10.5f,
-                        FontStyle.Bold,
+                        subFont,
                         Color.FromArgb(ClampAlpha(textAlpha * 240f), 226, 232, 240),
-                        new RectangleF(-195f, 78f + textDy, 390f, 24f),
+                        new RectangleF(-210f, subY, 420f, subH + 4f),
                         textAlpha
                     );
                 }
@@ -589,7 +604,7 @@ namespace LabTools
             try
             {
                 float cx = LogicalWidth / 2f;
-                float cy = LogicalHeight / 2f - 4f;
+                float cy = LogicalHeight / 2f;
                 g.TranslateTransform(cx, cy);
 
                 // Re-locking magenta-violet camera viewfinder brackets
@@ -598,20 +613,19 @@ namespace LabTools
                 GraphicsState badgeState = g.Save();
                 try
                 {
-                    g.TranslateTransform(0f, -35f);
+                    g.TranslateTransform(0f, BadgeCenterY);
                     g.ScaleTransform(scale, scale);
-                    g.TranslateTransform(0f, 35f);
 
                     // Soft magenta-violet-cyan ambient glow behind squircle
                     DrawRadialGlow(
                         g,
-                        new RectangleF(-106f, -139f, 212f, 212f),
+                        new RectangleF(-106f, -106f, 212f, 212f),
                         Color.FromArgb(ClampAlpha(alpha * 128f), 217, 70, 239),
                         Color.FromArgb(ClampAlpha(alpha * 62f), 34, 211, 238)
                     );
 
                     // Drop shadow under squircle
-                    RectangleF shadowRect = new RectangleF(-58f, -84f, 116f, 116f);
+                    RectangleF shadowRect = new RectangleF(-58f, -52f, 116f, 116f);
                     using (GraphicsPath shadowPath = CreateRoundedRect(shadowRect, 26f))
                     using (var shadowBrush = new PathGradientBrush(shadowPath))
                     {
@@ -620,8 +634,8 @@ namespace LabTools
                         g.FillPath(shadowBrush, shadowPath);
                     }
 
-                    // Gradient rim squircle (112x112 centered at y=-35)
-                    RectangleF outerRect = new RectangleF(-56f, -91f, 112f, 112f);
+                    // Gradient rim squircle (112x112 centered at 0,0)
+                    RectangleF outerRect = new RectangleF(-56f, -56f, 112f, 112f);
                     using (GraphicsPath outerPath = CreateRoundedRect(outerRect, 25f))
                     using (var rimBrush = new LinearGradientBrush(
                         outerRect,
@@ -643,7 +657,7 @@ namespace LabTools
                     }
 
                     // Deep plum-to-midnight inner squircle
-                    RectangleF innerRect = new RectangleF(-53.4f, -88.4f, 106.8f, 106.8f);
+                    RectangleF innerRect = new RectangleF(-53.4f, -53.4f, 106.8f, 106.8f);
                     using (GraphicsPath innerPath = CreateRoundedRect(innerRect, 22.5f))
                     {
                         using (var innerBrush = new LinearGradientBrush(
@@ -655,12 +669,12 @@ namespace LabTools
                             g.FillPath(innerBrush, innerPath);
                         }
 
-                        // Bold "Lt" monogram
-                        using (var ltFont = new Font("Segoe UI", 37f, FontStyle.Bold, GraphicsUnit.Point))
+                        // Bold "Lt" monogram (exact logical pixels)
+                        using (var ltFont = new Font("Segoe UI", 48f, FontStyle.Bold, GraphicsUnit.Pixel))
                         using (var whiteBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 255, 255, 255)))
                         using (var sf = CreateCenterFormat())
                         {
-                            g.DrawString("Lt", ltFont, whiteBrush, new RectangleF(-54f, -83f, 108f, 96f), sf);
+                            g.DrawString("Lt", ltFont, whiteBrush, new RectangleF(-52f, -48f, 104f, 96f), sf);
                         }
 
                         // Second diagonal glossy specular light sweep across Lt squircle
@@ -672,52 +686,64 @@ namespace LabTools
                     g.Restore(badgeState);
                 }
 
-                // Floating "Lab Tools v4.1" + caption gliding gently upward
-                float textT = EaseOutCubic(Math.Clamp((stageElapsedMs - 80f) / 380f, 0f, 1f));
+                // Floating "Lab Tools v4.1" + "LABTECH ORDER PRINTING SYSTEM"
+                // Measured in exact GraphicsUnit.Pixel with generous horizontal & vertical spacing so zero overlap can ever happen
+                float textT = EaseOutCubic(ClampFloat((stageElapsedMs - 70f) / 360f, 0f, 1f));
                 float textDy = (1f - textT) * 10f;
                 float textAlpha = alpha * textT;
 
                 if (textAlpha > 0.01f)
                 {
-                    using (var titleFont = new Font("Segoe UI", 21f, FontStyle.Bold, GraphicsUnit.Point))
-                    using (var verFont = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Point))
-                    {
-                        SizeF titleSize = g.MeasureString("Lab Tools", titleFont, PointF.Empty, StringFormat.GenericTypographic);
-                        SizeF verSize = g.MeasureString("v4.1", verFont, PointF.Empty, StringFormat.GenericTypographic);
-                        float gap = 6f;
-                        float totalW = titleSize.Width + gap + verSize.Width;
-                        float startX = -totalW / 2f;
-                        float titleY = 43f + textDy;
-                        float verY = titleY + (titleSize.Height - verSize.Height) - 3f;
+                    using var titleFont = new Font("Segoe UI", 26f, FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var verFont = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var subFont = new Font("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var measureFmt = (StringFormat)StringFormat.GenericTypographic.Clone();
+                    measureFmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
 
-                        DrawShadowedTextAt(
-                            g,
-                            "Lab Tools",
-                            titleFont,
-                            Color.FromArgb(ClampAlpha(textAlpha * 255f), 255, 255, 255),
-                            startX,
-                            titleY,
-                            textAlpha
-                        );
-                        DrawShadowedTextAt(
-                            g,
-                            "v4.1",
-                            verFont,
-                            Color.FromArgb(ClampAlpha(textAlpha * 255f), 125, 211, 252),
-                            startX + titleSize.Width + gap,
-                            verY,
-                            textAlpha
-                        );
-                    }
+                    SizeF titleSize = g.MeasureString("Lab Tools", titleFont, PointF.Empty, measureFmt);
+                    SizeF verSize = g.MeasureString("v4.1", verFont, PointF.Empty, measureFmt);
 
-                    DrawShadowedText(
+                    float titleLineH = titleFont.GetHeight(g);
+                    float subLineH = subFont.GetHeight(g);
+
+                    // True baseline alignment between 26px "Lab Tools" and 14.5px "v4.1"
+                    float titleAscent = titleFont.Size * titleFont.FontFamily.GetCellAscent(FontStyle.Bold) / titleFont.FontFamily.GetEmHeight(FontStyle.Bold);
+                    float verAscent = verFont.Size * verFont.FontFamily.GetCellAscent(FontStyle.Bold) / verFont.FontFamily.GetEmHeight(FontStyle.Bold);
+
+                    float gap = 10f;
+                    float totalW = titleSize.Width + gap + verSize.Width;
+                    float startX = -totalW / 2f;
+                    float titleY = 48f + textDy;
+                    float verY = titleY + (titleAscent - verAscent);
+                    float subY = titleY + titleLineH + 8f;
+
+                    DrawShadowedTextAt(
+                        g,
+                        "Lab Tools",
+                        titleFont,
+                        Color.FromArgb(ClampAlpha(textAlpha * 255f), 255, 255, 255),
+                        startX,
+                        titleY,
+                        measureFmt,
+                        textAlpha
+                    );
+                    DrawShadowedTextAt(
+                        g,
+                        "v4.1",
+                        verFont,
+                        Color.FromArgb(ClampAlpha(textAlpha * 255f), 125, 211, 252),
+                        startX + titleSize.Width + gap,
+                        verY,
+                        measureFmt,
+                        textAlpha
+                    );
+
+                    DrawShadowedTextFont(
                         g,
                         "LABTECH ORDER PRINTING SYSTEM",
-                        "Segoe UI",
-                        8.5f,
-                        FontStyle.Bold,
+                        subFont,
                         Color.FromArgb(ClampAlpha(textAlpha * 240f), 226, 232, 240),
-                        new RectangleF(-195f, 80f + textDy, 390f, 22f),
+                        new RectangleF(-215f, subY, 430f, subLineH + 4f),
                         textAlpha
                     );
                 }
@@ -744,17 +770,14 @@ namespace LabTools
             g.FillPath(brush, path);
         }
 
-        private static void DrawShadowedText(
+        private static void DrawShadowedTextFont(
             Graphics g,
             string text,
-            string fontFamily,
-            float sizePt,
-            FontStyle style,
+            Font font,
             Color color,
             RectangleF layout,
             float alpha)
         {
-            using var font = new Font(fontFamily, sizePt, style, GraphicsUnit.Point);
             using var sf = CreateCenterFormat();
             using var softShadow = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 135f), 0, 0, 0));
             using var tightShadow = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 210f), 0, 0, 0));
@@ -778,17 +801,18 @@ namespace LabTools
             Color color,
             float x,
             float y,
+            StringFormat fmt,
             float alpha)
         {
             using var softShadow = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 135f), 0, 0, 0));
             using var tightShadow = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 210f), 0, 0, 0));
             using var fg = new SolidBrush(color);
 
-            g.DrawString(text, font, softShadow, new PointF(x, y + 2.5f), StringFormat.GenericTypographic);
-            g.DrawString(text, font, softShadow, new PointF(x + 1.0f, y + 1.5f), StringFormat.GenericTypographic);
-            g.DrawString(text, font, softShadow, new PointF(x - 1.0f, y + 1.5f), StringFormat.GenericTypographic);
-            g.DrawString(text, font, tightShadow, new PointF(x, y + 1.2f), StringFormat.GenericTypographic);
-            g.DrawString(text, font, fg, new PointF(x, y), StringFormat.GenericTypographic);
+            g.DrawString(text, font, softShadow, new PointF(x, y + 2.5f), fmt);
+            g.DrawString(text, font, softShadow, new PointF(x + 1.0f, y + 1.5f), fmt);
+            g.DrawString(text, font, softShadow, new PointF(x - 1.0f, y + 1.5f), fmt);
+            g.DrawString(text, font, tightShadow, new PointF(x, y + 1.2f), fmt);
+            g.DrawString(text, font, fg, new PointF(x, y), fmt);
         }
 
         private static StringFormat CreateCenterFormat()
@@ -813,23 +837,30 @@ namespace LabTools
             return path;
         }
 
-        private static int ClampAlpha(float value) => Math.Clamp((int)Math.Round(value), 0, 255);
+        private static float ClampFloat(float value, float min, float max)
+            => value < min ? min : (value > max ? max : value);
+
+        private static int ClampInt(int value, int min, int max)
+            => value < min ? min : (value > max ? max : value);
+
+        private static int ClampAlpha(float value)
+            => ClampInt((int)Math.Round(value), 0, 255);
 
         private static float EaseOutCubic(float t)
         {
-            float inv = 1f - Math.Clamp(t, 0f, 1f);
+            float inv = 1f - ClampFloat(t, 0f, 1f);
             return 1f - inv * inv * inv;
         }
 
         private static float EaseInOutCubic(float t)
         {
-            t = Math.Clamp(t, 0f, 1f);
+            t = ClampFloat(t, 0f, 1f);
             return t < 0.5f ? 4f * t * t * t : 1f - (float)Math.Pow(-2f * t + 2f, 3) / 2f;
         }
 
         private static float EaseOutBack(float t)
         {
-            t = Math.Clamp(t, 0f, 1f);
+            t = ClampFloat(t, 0f, 1f);
             const float c1 = 1.45f;
             const float c3 = c1 + 1f;
             float inv = t - 1f;

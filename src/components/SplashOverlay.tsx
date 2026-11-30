@@ -87,14 +87,14 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
     >
       {/* Frameless transparent floating logo — Shutter Focus Lock & Diagonal Light Sweep */}
       <div
-        className={`relative w-[390px] h-[270px] flex items-center justify-center transition-transform duration-200 ease-out will-change-transform ${
+        className={`relative w-[420px] h-[300px] flex items-center justify-center transition-transform duration-200 ease-out will-change-transform ${
           fadingOut ? 'scale-95' : 'scale-100'
         }`}
       >
-        {/* Expanding optical aperture ring flash during Stage 1 -> Stage 2 morph */}
+        {/* Expanding optical aperture ring flash concentrically around badge center */}
         {aperturePulse && (
           <div
-            className="lab-aperture-pulse pointer-events-none absolute top-[28px] w-[142px] h-[142px] rounded-full border-[2px]"
+            className="lab-aperture-pulse pointer-events-none absolute top-[34px] w-[142px] h-[142px] rounded-full border-[2px]"
             style={{
               borderColor: 'rgba(125, 211, 252, 0.85)',
               boxShadow:
@@ -106,7 +106,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
         {/* STAGE 1: pixels / LAB TECHNICIAN — Created by Gil */}
         {stage === 1 && (
           <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <div className="relative mb-6">
+            <div className="relative mb-9">
               <div
                 className="pointer-events-none absolute -inset-5 rounded-[34px] blur-2xl opacity-60"
                 style={{
@@ -160,7 +160,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
               Created by Gil
             </div>
             <div
-              className="lab-text-glide-delay mt-1 text-[13px] font-semibold text-slate-200"
+              className="lab-text-glide-delay mt-1.5 text-[13px] font-semibold text-slate-200 leading-snug"
               style={{ textShadow: '0 2px 12px rgba(0,0,0,0.9), 0 1px 2px rgba(0,0,0,0.95)' }}
             >
               Inspired by Hassan / MTP
@@ -171,7 +171,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
         {/* STAGE 2: Lt — Lab Tools v4.1 / LABTECH ORDER PRINTING SYSTEM */}
         {stage === 2 && (
           <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <div className="relative mb-6">
+            <div className="relative mb-9">
               <div
                 className="pointer-events-none absolute -inset-5 rounded-[34px] blur-2xl opacity-65"
                 style={{
@@ -214,18 +214,18 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
             </div>
 
             <div
-              className="lab-text-glide flex items-baseline gap-2 leading-tight"
+              className="lab-text-glide flex items-baseline gap-2.5 leading-tight"
               style={{ textShadow: '0 2px 16px rgba(0,0,0,0.9), 0 1px 3px rgba(0,0,0,0.95)' }}
             >
-              <span className="text-[27px] font-bold tracking-[-0.01em] text-white">
+              <span className="text-[26px] font-bold tracking-[-0.01em] text-white">
                 Lab Tools
               </span>
-              <span className="text-[14px] font-bold tracking-[0.02em] text-sky-300">
+              <span className="text-[14.5px] font-bold tracking-[0.02em] text-sky-300">
                 v4.1
               </span>
             </div>
             <div
-              className="lab-text-glide-delay mt-1 text-[11px] font-bold tracking-[0.14em] text-slate-200 uppercase"
+              className="lab-text-glide-delay mt-2 text-[11px] font-bold tracking-[0.14em] text-slate-200 uppercase leading-snug"
               style={{ textShadow: '0 2px 12px rgba(0,0,0,0.9), 0 1px 2px rgba(0,0,0,0.95)' }}
             >
               LABTECH ORDER PRINTING SYSTEM

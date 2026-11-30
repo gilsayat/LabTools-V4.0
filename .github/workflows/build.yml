@@ -33,16 +33,27 @@ jobs:
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: '8.0.x'
 
-      - name: Publish self-contained single-file portable Windows EXE
+      - name: Build compact single-file portable Windows EXE (.NET Framework 4.8 x64)
         shell: pwsh
         run: |
-          dotnet publish desktop-app/LabTools.csproj -c Release -r win-x64 --self-contained true -o release-portable
+          dotnet build desktop-app/LabTools.csproj -c Release -p:PlatformTarget=x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "release-portable" | Out-Null
+          $builtExe = Get-ChildItem -Path "desktop-app/bin" -Recurse -Filter "LabTools-v4.1-Portable.exe" | Select-Object -First 1
+          if (-not $builtExe) {
+            Write-Error "LabTools-v4.1-Portable.exe not found after build!"
+            exit 1
+          }
+          Copy-Item -Path $builtExe.FullName -Destination "release-portable/LabTools-v4.1-Portable.exe" -Force
           $exe = Get-Item "release-portable/LabTools-v4.1-Portable.exe"
           $mb = [math]::Round($exe.Length / 1MB, 2)
-          Write-Host "Built self-contained single-file portable EXE: $($exe.Name) ($mb MB)"
+          Write-Host "Built ultra-compact single-file portable EXE: $($exe.Name) ($mb MB)"
+          if ($exe.Length -gt 20MB) {
+            Write-Error "EXE exceeded 20 MB budget ($mb MB)!"
+            exit 1
+          }
           Get-ChildItem release-portable
 
       - name: Upload Single-File Portable EXE Artifact
