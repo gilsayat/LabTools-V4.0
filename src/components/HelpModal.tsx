@@ -206,18 +206,26 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
 
         {/* Clean Dark Creator Footer Strip */}
         <div
-          className="px-4 py-2 border-t flex items-center justify-between gap-3"
+          className="px-4 py-1.5 border-t flex items-center justify-between gap-3"
           style={{
-            backgroundColor: '#0B0C0F',
+            backgroundColor: '#000000',
             borderColor: palette.cardBorderColor,
           }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="relative w-[48px] h-[48px] rounded-full overflow-hidden border border-sky-400/40 shrink-0 select-none">
+            <div
+              className="relative w-[56px] h-[54px] overflow-hidden shrink-0 select-none"
+              style={{
+                WebkitMaskImage:
+                  'radial-gradient(ellipse 62% 66% at 50% 42%, #000 40%, rgba(0,0,0,0.5) 68%, transparent 95%)',
+                maskImage:
+                  'radial-gradient(ellipse 62% 66% at 50% 42%, #000 40%, rgba(0,0,0,0.5) 68%, transparent 95%)',
+              }}
+            >
               <img
                 src="/gil-portrait.jpg"
                 alt="Gil Sayat"
-                className="w-full h-full object-cover object-top"
+                className="w-full h-full object-cover object-top scale-105"
               />
             </div>
 
@@ -231,14 +239,14 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 h-[32px] rounded-[7px] text-[12px] font-bold text-white cursor-pointer hover:opacity-95 shrink-0"
-            style={{ backgroundColor: palette.accentBlue }}
-          >
-            Close Guide
-          </button>
+          <div className="flex items-center gap-2 max-w-[340px] text-right shrink-0">
+            <span className="text-[18px] leading-none select-none shrink-0" aria-hidden="true">
+              🍌
+            </span>
+            <p className="text-[11px] leading-snug italic text-amber-200/90 font-medium">
+              1 banana a day means you’re counting down the cruises until sign-off with a fruit salad.
+            </p>
+          </div>
         </div>
       </div>
     </div>

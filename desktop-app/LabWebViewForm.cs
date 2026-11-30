@@ -59,18 +59,38 @@ namespace LabTools
         private DateTime _lastSelfConfigWriteUtc = DateTime.MinValue;
         private CancellationTokenSource? _searchCts;
         private double _desiredZoomFactor = 1.0;
+        private bool _appReadySignaled;
+        private bool _revealed;
+        private System.Windows.Forms.Timer? _revealFadeTimer;
+        private System.Windows.Forms.Timer? _navFallbackTimer;
 
-        public LabWebViewForm()
+        public event Action? AppReady;
+        public event Action? StartupFailed;
+
+        public LabWebViewForm(bool startHiddenForSplash = false)
         {
             _config = AppConfig.Load();
             IndexEmbeddedAssets();
+
+            Color bootBg = _config.IsDarkModePreference
+                ? Color.FromArgb(0x1D, 0x1F, 0x24)
+                : Color.FromArgb(0xF1, 0xF5, 0xF9);
 
             Text = MainForm.AppTitle;
             FormBorderStyle = FormBorderStyle.None;
             AutoScaleMode = AutoScaleMode.None;
             StartPosition = FormStartPosition.Manual;
-            BackColor = Color.FromArgb(0x1D, 0x1F, 0x24);
+            BackColor = bootBg;
             DoubleBuffered = true;
+
+            if (startHiddenForSplash)
+            {
+                Opacity = 0.0;
+            }
+            else
+            {
+                _revealed = true;
+            }
 
             TryLoadEmbeddedIcon();
             ApplyDpiWindowSizing(centerOnScreen: true);
@@ -78,7 +98,7 @@ namespace LabTools
             _webView = new WebView2
             {
                 Dock = DockStyle.Fill,
-                DefaultBackgroundColor = Color.FromArgb(0x1D, 0x1F, 0x24)
+                DefaultBackgroundColor = bootBg
             };
             Controls.Add(_webView);
 
@@ -91,9 +111,64 @@ namespace LabTools
             FormClosing += (_, _) =>
             {
                 _isDisposing = true;
+                _revealFadeTimer?.Stop();
+                _revealFadeTimer?.Dispose();
+                _navFallbackTimer?.Stop();
+                _navFallbackTimer?.Dispose();
                 DisposeWatchers();
                 _searchCts?.Cancel();
             };
+        }
+
+        protected override bool ShowWithoutActivation => !_revealed;
+
+        private void SignalAppReady()
+        {
+            if (_appReadySignaled || _isDisposing) return;
+            _appReadySignaled = true;
+            if (_navFallbackTimer != null)
+            {
+                _navFallbackTimer.Stop();
+                _navFallbackTimer.Dispose();
+                _navFallbackTimer = null;
+            }
+            AppReady?.Invoke();
+        }
+
+        public void RevealWithFade()
+        {
+            if (_isDisposing || IsDisposed || _revealed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(RevealWithFade)); } catch { }
+                return;
+            }
+
+            _revealed = true;
+            ApplyDpiWindowSizing(centerOnScreen: true);
+            BringToFront();
+            Activate();
+
+            double opacity = 0.0;
+            _revealFadeTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _revealFadeTimer.Tick += (_, _) =>
+            {
+                if (_isDisposing || IsDisposed)
+                {
+                    _revealFadeTimer?.Stop();
+                    return;
+                }
+                opacity = Math.Min(1.0, opacity + 0.11);
+                Opacity = opacity;
+                if (opacity >= 1.0)
+                {
+                    _revealFadeTimer?.Stop();
+                    _revealFadeTimer?.Dispose();
+                    _revealFadeTimer = null;
+                    Activate();
+                }
+            };
+            _revealFadeTimer.Start();
         }
 
         private void ApplyDpiWindowSizing(bool centerOnScreen)
@@ -210,6 +285,12 @@ namespace LabTools
                 core.NavigationCompleted += (_, _) =>
                 {
                     try { _webView.ZoomFactor = _desiredZoomFactor; } catch { }
+                    if (!_appReadySignaled && _navFallbackTimer == null)
+                    {
+                        _navFallbackTimer = new System.Windows.Forms.Timer { Interval = 1200 };
+                        _navFallbackTimer.Tick += (_, _) => SignalAppReady();
+                        _navFallbackTimer.Start();
+                    }
                 };
 
                 core.Navigate(VirtualOrigin + "/index.html");
@@ -217,6 +298,7 @@ namespace LabTools
             }
             catch (WebView2RuntimeNotFoundException)
             {
+                StartupFailed?.Invoke();
                 MessageBox.Show(
                     "Microsoft Edge WebView2 Runtime is required to run LabTools v4.1.\n\nPlease install the Evergreen WebView2 Runtime and relaunch.",
                     MainForm.AppTitle,
@@ -227,6 +309,7 @@ namespace LabTools
             }
             catch (Exception ex)
             {
+                StartupFailed?.Invoke();
                 MessageBox.Show(
                     "Failed to initialize LabTools desktop frame:\n\n" + ex.Message,
                     MainForm.AppTitle,
@@ -418,6 +501,12 @@ namespace LabTools
             {
                 string cmd = obj["cmd"]?.GetValue<string>() ?? "";
                 HandleWindowCommand(cmd);
+                return;
+            }
+
+            if (type == "appReady")
+            {
+                SignalAppReady();
                 return;
             }
 

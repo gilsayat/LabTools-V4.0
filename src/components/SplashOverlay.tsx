@@ -4,16 +4,52 @@ interface SplashOverlayProps {
   onDone: () => void;
 }
 
-const STAGE_DURATION_MS = 780;
-const TOTAL_DURATION_MS = 1600;
+const STAGE_SWITCH_MS = 1080;
+const TOTAL_DURATION_MS = 2420;
+
+const ViewfinderBrackets: React.FC<{ accentColor: string }> = ({ accentColor }) => (
+  <div className="lab-focus-brackets pointer-events-none absolute -inset-[16px]">
+    {/* Top-Left */}
+    <span
+      className="absolute top-0 left-0 w-[18px] h-[18px] border-t-[2px] border-l-[2px] rounded-tl-[5px]"
+      style={{
+        borderColor: accentColor,
+        filter: `drop-shadow(0 0 6px ${accentColor})`,
+      }}
+    />
+    {/* Top-Right */}
+    <span
+      className="absolute top-0 right-0 w-[18px] h-[18px] border-t-[2px] border-r-[2px] rounded-tr-[5px]"
+      style={{
+        borderColor: accentColor,
+        filter: `drop-shadow(0 0 6px ${accentColor})`,
+      }}
+    />
+    {/* Bottom-Left */}
+    <span
+      className="absolute bottom-0 left-0 w-[18px] h-[18px] border-b-[2px] border-l-[2px] rounded-bl-[5px]"
+      style={{
+        borderColor: accentColor,
+        filter: `drop-shadow(0 0 6px ${accentColor})`,
+      }}
+    />
+    {/* Bottom-Right */}
+    <span
+      className="absolute bottom-0 right-0 w-[18px] h-[18px] border-b-[2px] border-r-[2px] rounded-br-[5px]"
+      style={{
+        borderColor: accentColor,
+        filter: `drop-shadow(0 0 6px ${accentColor})`,
+      }}
+    />
+  </div>
+);
 
 export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
   const [stage, setStage] = useState<1 | 2>(1);
+  const [aperturePulse, setAperturePulse] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
-
-  const progressBarRef = useRef<HTMLDivElement | null>(null);
   const completedRef = useRef(false);
 
   const finishNow = () => {
@@ -23,201 +59,179 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
   };
 
   useEffect(() => {
-    const start = performance.now();
-    const fillDuration = TOTAL_DURATION_MS - 140;
-    let rafId = 0;
-
-    const tick = (now: number) => {
-      const ratio = Math.min(1, Math.max(0, (now - start) / fillDuration));
-      if (progressBarRef.current) {
-        progressBarRef.current.style.transform = `scaleX(${ratio})`;
-      }
-      if (ratio < 1) {
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-    rafId = window.requestAnimationFrame(tick);
-
-    const t1 = window.setTimeout(() => setStage(2), STAGE_DURATION_MS);
-    const t2 = window.setTimeout(() => setFadingOut(true), TOTAL_DURATION_MS - 180);
-    const t3 = window.setTimeout(() => finishNow(), TOTAL_DURATION_MS);
+    const tPulse = window.setTimeout(() => setAperturePulse(true), STAGE_SWITCH_MS - 60);
+    const tStage2 = window.setTimeout(() => setStage(2), STAGE_SWITCH_MS);
+    const tFade = window.setTimeout(() => setFadingOut(true), TOTAL_DURATION_MS - 240);
+    const tDone = window.setTimeout(() => finishNow(), TOTAL_DURATION_MS);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
+      window.clearTimeout(tPulse);
+      window.clearTimeout(tStage2);
+      window.clearTimeout(tFade);
+      window.clearTimeout(tDone);
     };
   }, []);
 
   return (
     <div
       onClick={finishNow}
-      title="Click to skip splash screen"
+      title="Click to skip splash"
       className={`fixed inset-0 z-50 flex items-center justify-center cursor-pointer select-none transition-opacity duration-200 ${
         fadingOut ? 'opacity-0' : 'opacity-100'
       }`}
       style={{
-        background:
-          'radial-gradient(circle at 50% 45%, #1A1E28 0%, #101218 68%, #090B0F 100%)',
+        backgroundColor: 'rgba(10, 12, 18, 0.62)',
+        backdropFilter: 'blur(14px)',
+        WebkitBackdropFilter: 'blur(14px)',
       }}
     >
-      {/* Ambient blended glow behind card */}
-      <div className="relative flex items-center justify-center px-4 w-full max-w-[440px]">
-        <div
-          className="pointer-events-none absolute -inset-5 rounded-[34px] opacity-35 blur-2xl transition-opacity duration-300"
-          style={{
-            background:
-              stage === 1
-                ? 'radial-gradient(circle at 45% 40%, rgba(56, 189, 248, 0.35), rgba(251, 146, 60, 0.22) 48%, transparent 72%)'
-                : 'radial-gradient(circle at 50% 40%, rgba(217, 70, 239, 0.38), rgba(34, 211, 238, 0.30) 50%, transparent 74%)',
-          }}
-        />
-
-        {/* Crisp gradient-rimmed obsidian launch card */}
-        <div
-          className="relative w-full rounded-[22px] p-[1.5px] shadow-[0_24px_64px_rgba(0,0,0,0.72)]"
-          style={{
-            background:
-              'linear-gradient(135deg, #38BDF8 0%, #6366F1 26%, #EC4899 52%, #F97316 76%, #2DD4BF 100%)',
-          }}
-        >
+      {/* Frameless transparent floating logo — Shutter Focus Lock & Diagonal Light Sweep */}
+      <div
+        className={`relative w-[390px] h-[270px] flex items-center justify-center transition-transform duration-200 ease-out will-change-transform ${
+          fadingOut ? 'scale-95' : 'scale-100'
+        }`}
+      >
+        {/* Expanding optical aperture ring flash during Stage 1 -> Stage 2 morph */}
+        {aperturePulse && (
           <div
-            className="relative rounded-[20.5px] px-8 pt-9 pb-6 overflow-hidden flex flex-col items-center justify-between min-h-[328px]"
+            className="lab-aperture-pulse pointer-events-none absolute top-[28px] w-[142px] h-[142px] rounded-full border-[2px]"
             style={{
-              background:
-                'radial-gradient(circle at 50% 24%, #1E222E 0%, #14161E 56%, #0E1016 100%)',
+              borderColor: 'rgba(125, 211, 252, 0.85)',
+              boxShadow:
+                '0 0 28px rgba(217, 70, 239, 0.55), inset 0 0 20px rgba(34, 211, 238, 0.45)',
             }}
-          >
-            {/* Subtle top glass sheen */}
-            <div
-              className="pointer-events-none absolute inset-x-0 top-0 h-[120px] opacity-35"
-              style={{
-                background:
-                  'linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0) 100%)',
-              }}
-            />
+          />
+        )}
 
-            {/* Stage viewport */}
-            <div className="relative w-full flex-1 flex items-center justify-center min-h-[210px]">
-              {/* STAGE 1: pixels / LAB TECHNICIAN — Created by Gil */}
+        {/* STAGE 1: pixels / LAB TECHNICIAN — Created by Gil */}
+        {stage === 1 && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <div className="relative mb-6">
               <div
-                className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-300 ease-out will-change-transform ${
-                  stage === 1
-                    ? 'opacity-100 scale-100'
-                    : 'opacity-0 scale-95 pointer-events-none'
-                }`}
+                className="pointer-events-none absolute -inset-5 rounded-[34px] blur-2xl opacity-60"
+                style={{
+                  background:
+                    'linear-gradient(135deg, #3B82F6 0%, #EC4899 45%, #F97316 75%, #22D3EE 100%)',
+                }}
+              />
+
+              {/* Camera Viewfinder Focus Lock Brackets */}
+              <ViewfinderBrackets accentColor="rgba(125, 211, 252, 0.9)" />
+
+              <div
+                className="lab-badge-snap relative w-[114px] h-[114px] rounded-[26px] p-[2.5px] shadow-[0_20px_48px_rgba(0,0,0,0.72)]"
+                style={{
+                  background:
+                    'linear-gradient(135deg, #60A5FA 0%, #C084FC 35%, #FB923C 68%, #22D3EE 100%)',
+                }}
               >
-                <div className="relative mb-5">
+                <div className="relative w-full h-full rounded-[23.5px] bg-[#141722] flex flex-col items-center justify-center px-3 overflow-hidden">
+                  {/* Diagonal specular lens light sweep */}
                   <div
-                    className="pointer-events-none absolute -inset-3 rounded-[26px] blur-lg opacity-50"
+                    className="lab-sheen-sweep pointer-events-none absolute inset-y-0 -left-1/2 w-[56%]"
                     style={{
                       background:
-                        'linear-gradient(135deg, #3B82F6 0%, #EC4899 45%, #F97316 75%, #22D3EE 100%)',
+                        'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.42) 50%, transparent 100%)',
                     }}
                   />
-                  <div
-                    className="relative w-[108px] h-[108px] rounded-[24px] p-[2.5px]"
-                    style={{
-                      background:
-                        'linear-gradient(135deg, #60A5FA 0%, #C084FC 35%, #FB923C 68%, #22D3EE 100%)',
-                    }}
-                  >
-                    <div className="w-full h-full rounded-[21.5px] bg-[#141722] flex flex-col items-center justify-center px-3">
-                      <span className="text-[26px] font-bold tracking-[-0.03em] text-white leading-none">
-                        pixels
-                      </span>
-                      <div className="w-full h-[9px] mt-2 rounded-[2px] overflow-hidden grid grid-cols-6">
-                        <span className="bg-[#EF4444]" />
-                        <span className="bg-[#F59E0B]" />
-                        <span className="bg-[#FACC15]" />
-                        <span className="bg-[#22C55E]" />
-                        <span className="bg-[#38BDF8]" />
-                        <span className="bg-[#A855F7]" />
-                      </div>
-                      <span className="mt-1.5 text-[7.5px] font-bold tracking-[0.14em] text-slate-300 uppercase">
-                        LAB TECHNICIAN
-                      </span>
-                    </div>
+
+                  <span className="relative z-10 text-[28px] font-bold tracking-[-0.03em] text-white leading-none">
+                    pixels
+                  </span>
+                  <div className="lab-spectrum-sweep relative z-10 w-full h-[9px] mt-2 rounded-[2px] overflow-hidden grid grid-cols-6">
+                    <span className="bg-[#EF4444]" />
+                    <span className="bg-[#F59E0B]" />
+                    <span className="bg-[#FACC15]" />
+                    <span className="bg-[#22C55E]" />
+                    <span className="bg-[#38BDF8]" />
+                    <span className="bg-[#A855F7]" />
                   </div>
-                </div>
-
-                <div className="text-[23px] font-semibold tracking-[-0.01em] text-white leading-tight">
-                  Created by Gil
-                </div>
-                <div className="mt-1 text-[13px] font-medium text-slate-400">
-                  Inspired by Hassan / MTP
-                </div>
-              </div>
-
-              {/* STAGE 2: Lt — Lab Tools / LABTECH ORDER PRINTING SYSTEM */}
-              <div
-                className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-300 ease-out will-change-transform ${
-                  stage === 2
-                    ? 'opacity-100 scale-100'
-                    : 'opacity-0 scale-105 pointer-events-none'
-                }`}
-              >
-                <div className="relative mb-5">
-                  <div
-                    className="pointer-events-none absolute -inset-3 rounded-[28px] blur-lg opacity-60"
-                    style={{
-                      background:
-                        'linear-gradient(135deg, #EC4899 0%, #A855F7 48%, #22D3EE 100%)',
-                    }}
-                  />
-                  <div
-                    className="relative w-[108px] h-[108px] rounded-[24px] p-[2.5px]"
-                    style={{
-                      background:
-                        'linear-gradient(135deg, #F43F5E 0%, #D946EF 45%, #22D3EE 100%)',
-                    }}
-                  >
-                    <div
-                      className="w-full h-full rounded-[21.5px] flex items-center justify-center"
-                      style={{
-                        background:
-                          'radial-gradient(circle at 30% 25%, #3B1246 0%, #1B0E2E 58%, #101624 100%)',
-                      }}
-                    >
-                      <span className="text-[48px] font-bold tracking-[-0.04em] text-white leading-none">
-                        Lt
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="text-[26px] font-bold tracking-[-0.01em] text-white leading-tight">
-                  Lab Tools
-                </div>
-                <div className="mt-1 text-[11px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
-                  LABTECH ORDER PRINTING SYSTEM
+                  <span className="relative z-10 mt-1.5 text-[7.5px] font-bold tracking-[0.14em] text-slate-300 uppercase">
+                    LAB TECHNICIAN
+                  </span>
                 </div>
               </div>
             </div>
 
-            {/* GPU-composited progress bar & v4.1 footer */}
-            <div className="w-full mt-5">
-              <div className="w-full h-[3px] rounded-full bg-white/10 overflow-hidden">
-                <div
-                  ref={progressBarRef}
-                  className="w-full h-full rounded-full origin-left will-change-transform"
-                  style={{
-                    transform: 'scaleX(0)',
-                    background:
-                      'linear-gradient(90deg, #6366F1 0%, #EC4899 35%, #F59E0B 68%, #22D3EE 100%)',
-                  }}
-                />
-              </div>
-              <div className="mt-2.5 flex items-center justify-between text-[10px] font-mono tracking-[0.08em] text-slate-400">
-                <span>LOADING WORKFLOW MODULES...</span>
-                <span className="tabular-nums font-semibold text-slate-300">
-                  v4.1
-                </span>
-              </div>
+            <div
+              className="lab-text-glide text-[24px] font-bold tracking-[-0.01em] text-white leading-tight"
+              style={{ textShadow: '0 2px 16px rgba(0,0,0,0.9), 0 1px 3px rgba(0,0,0,0.95)' }}
+            >
+              Created by Gil
+            </div>
+            <div
+              className="lab-text-glide-delay mt-1 text-[13px] font-semibold text-slate-200"
+              style={{ textShadow: '0 2px 12px rgba(0,0,0,0.9), 0 1px 2px rgba(0,0,0,0.95)' }}
+            >
+              Inspired by Hassan / MTP
             </div>
           </div>
-        </div>
+        )}
+
+        {/* STAGE 2: Lt — Lab Tools v4.1 / LABTECH ORDER PRINTING SYSTEM */}
+        {stage === 2 && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <div className="relative mb-6">
+              <div
+                className="pointer-events-none absolute -inset-5 rounded-[34px] blur-2xl opacity-65"
+                style={{
+                  background:
+                    'linear-gradient(135deg, #EC4899 0%, #A855F7 48%, #22D3EE 100%)',
+                }}
+              />
+
+              {/* Re-locking Camera Viewfinder Focus Brackets */}
+              <ViewfinderBrackets accentColor="rgba(232, 121, 249, 0.92)" />
+
+              <div
+                className="lab-badge-snap relative w-[114px] h-[114px] rounded-[26px] p-[2.5px] shadow-[0_20px_48px_rgba(0,0,0,0.72)]"
+                style={{
+                  background:
+                    'linear-gradient(135deg, #F43F5E 0%, #D946EF 45%, #22D3EE 100%)',
+                }}
+              >
+                <div
+                  className="relative w-full h-full rounded-[23.5px] flex items-center justify-center overflow-hidden"
+                  style={{
+                    background:
+                      'radial-gradient(circle at 30% 25%, #3B1246 0%, #1B0E2E 58%, #101624 100%)',
+                  }}
+                >
+                  {/* Second diagonal specular lens light sweep */}
+                  <div
+                    className="lab-sheen-sweep pointer-events-none absolute inset-y-0 -left-1/2 w-[56%]"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.48) 50%, transparent 100%)',
+                    }}
+                  />
+
+                  <span className="relative z-10 text-[48px] font-bold tracking-[-0.04em] text-white leading-none">
+                    Lt
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              className="lab-text-glide flex items-baseline gap-2 leading-tight"
+              style={{ textShadow: '0 2px 16px rgba(0,0,0,0.9), 0 1px 3px rgba(0,0,0,0.95)' }}
+            >
+              <span className="text-[27px] font-bold tracking-[-0.01em] text-white">
+                Lab Tools
+              </span>
+              <span className="text-[14px] font-bold tracking-[0.02em] text-sky-300">
+                v4.1
+              </span>
+            </div>
+            <div
+              className="lab-text-glide-delay mt-1 text-[11px] font-bold tracking-[0.14em] text-slate-200 uppercase"
+              style={{ textShadow: '0 2px 12px rgba(0,0,0,0.9), 0 1px 2px rgba(0,0,0,0.95)' }}
+            >
+              LABTECH ORDER PRINTING SYSTEM
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

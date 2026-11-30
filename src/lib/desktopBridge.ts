@@ -20,6 +20,12 @@ export function sendWindowCommand(cmd: 'drag' | 'minimize' | 'close'): void {
   wv.postMessage(JSON.stringify({ type: 'window', cmd }));
 }
 
+export function sendAppReady(): void {
+  const wv = getWebView();
+  if (!wv) return;
+  wv.postMessage(JSON.stringify({ type: 'appReady' }));
+}
+
 export function sendDroppedFiles(files: FileList | File[]): boolean {
   const wv = getWebView();
   if (!wv?.postMessageWithAdditionalObjects) return false;

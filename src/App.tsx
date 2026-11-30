@@ -57,12 +57,14 @@ import { TemplateManagerModal } from './components/TemplateManagerModal';
 import { OrderPhotoViewerModal } from './components/OrderPhotoViewerModal';
 import { BorderAdjustModal } from './components/BorderAdjustModal';
 import { HelpModal } from './components/HelpModal';
+import { InteractiveBanana } from './components/InteractiveBanana';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   invokeNative,
   isWebView2Host,
   onNativeEvent,
+  sendAppReady,
   sendDroppedFiles,
   sendWindowCommand,
 } from './lib/desktopBridge';
@@ -133,7 +135,7 @@ interface BorderQueueState {
 }
 
 export default function App() {
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState(() => !isWebView2Host());
   const [config, setConfig] = useState<AppConfig>(() => loadConfig());
   const palette = useMemo(
     () => getThemePalette(config.IsDarkModePreference),
@@ -255,6 +257,19 @@ export default function App() {
   useEffect(() => {
     if (!isNativeDesktop) return;
     let active = true;
+    let readySent = false;
+
+    const notifyReadyAfterPaint = () => {
+      if (readySent) return;
+      readySent = true;
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          sendAppReady();
+        });
+      });
+    };
+
+    const fallbackReadyTimer = window.setTimeout(notifyReadyAfterPaint, 1600);
 
     invokeNative<NativeInitResponse>('init')
       .then((data) => {
@@ -286,9 +301,11 @@ export default function App() {
           setLastOrderText(data.lastOrderText);
         }
         setStatusMessage('Ready — Connected to ActiveVoyage.txt & Lab HotFolders.');
+        notifyReadyAfterPaint();
       })
       .catch(() => {
         nativeInitDoneRef.current = true;
+        notifyReadyAfterPaint();
       });
 
     const unsub = onNativeEvent((eventName, payload) => {
@@ -346,6 +363,7 @@ export default function App() {
 
     return () => {
       active = false;
+      window.clearTimeout(fallbackReadyTimer);
       unsub();
     };
   }, [isNativeDesktop]);
@@ -445,7 +463,9 @@ export default function App() {
     const list: string[] = [];
     const seen = new Set<string>();
     const baseSizes =
-      config.MediaSizes.length > 0 ? config.MediaSizes : DEFAULT_MEDIA_SIZES;
+      Array.isArray(config.MediaSizes) && config.MediaSizes.length > 0
+        ? config.MediaSizes
+        : DEFAULT_MEDIA_SIZES;
     for (const s of baseSizes) {
       const lower = s.toLowerCase();
       if (lower === '8x10 (canvas copy)') continue;
@@ -454,7 +474,7 @@ export default function App() {
         list.push(s);
       }
     }
-    for (const t of config.CustomTemplates) {
+    for (const t of Array.isArray(config.CustomTemplates) ? config.CustomTemplates : []) {
       const lower = t.Name.toLowerCase();
       if (!seen.has(lower)) {
         seen.add(lower);
@@ -2365,6 +2385,7 @@ export default function App() {
             >
               {config.IsDarkModePreference ? 'Slate Dark' : 'Daylight Light'}
             </span>
+            <InteractiveBanana />
           </div>
 
           <div className="flex items-center justify-end gap-2 shrink-0">
