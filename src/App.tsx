@@ -1050,30 +1050,43 @@ export default function App() {
     resetActiveTaskWorkspace();
 
     if (isNativeDesktop) {
-      setStatusMessage(`Scanning processed orders for Cabin ${targetCabin}...`);
-      invokeNative<CabinOrderInfo[]>('checkOrders', { cabin: targetCabin })
-        .then((matched) => {
-          const list = matched ?? [];
+      setStatusMessage(`Checking orders for Cabin ${targetCabin}...`);
+      setCabinOrdersTitle('SEARCHING ORDERS...');
+      invokeNative<
+        | CabinOrderInfo[]
+        | {
+            orders?: CabinOrderInfo[];
+            elapsedSeconds?: number;
+            indexedCount?: number;
+            statusMessage?: string;
+          }
+      >('checkOrders', { cabin: targetCabin })
+        .then((res) => {
+          const list = Array.isArray(res) ? res : (res?.orders ?? []);
+          const nativeStatus = !Array.isArray(res) ? res?.statusMessage : undefined;
           setCabinOrders(list);
           setCabinOrdersTitle(`CABIN ${targetCabin} ORDERS (${list.length})`);
           setSelectedCabinOrderId(list[0]?.OrderId ?? null);
           if (list.length > 0) {
             setCabinNumber(targetCabin);
             setStatusMessage(
-              `Found ${list.length} order(s) for Cabin ${targetCabin}. Double-click an order to view photos.`
+              nativeStatus ||
+                `Found ${list.length} order(s) for Cabin ${targetCabin}. Double-click an order to view photos.`
             );
           } else {
             setStatusMessage(
-              `No order tickets found for Cabin ${targetCabin} in current cruise (${config.CurrentVoyage}).`
+              nativeStatus ||
+                `No order tickets found for Cabin ${targetCabin} in current cruise (${config.CurrentVoyage}).`
             );
             showAlert(
               'No Orders Found',
-              `No orders matching Cabin '${targetCabin}' (current cruise ${config.CurrentVoyage}) were found in:\n${config.OrdersFolder}`,
+              `No orders matching Cabin '${targetCabin}' (since ${config.CurrentVoyage} 12:00 PM start) were found in:\n${config.OrdersFolder}`,
               'info'
             );
           }
         })
         .catch((err: Error) => {
+          setCabinOrdersTitle('CABIN ORDERS (0)');
           showAlert('Order Scan Error', err.message, 'error');
         });
       return;

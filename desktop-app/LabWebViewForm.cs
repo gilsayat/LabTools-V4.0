@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -54,6 +56,7 @@ namespace LabTools
         private FileSystemWatcher? _downloadsWatcher;
         private FileSystemWatcher? _printshopWatcher;
         private FileSystemWatcher? _hubCanvasWatcher;
+        private FileSystemWatcher? _ordersIndexWatcher;
         private System.Threading.Timer? _masterReloadDebounce;
         private System.Threading.Timer? _hubRefreshDebounce;
         private System.Threading.Timer? _canvasRefreshDebounce;
@@ -64,6 +67,26 @@ namespace LabTools
         private bool _revealed;
         private System.Windows.Forms.Timer? _revealFadeTimer;
         private System.Windows.Forms.Timer? _navFallbackTimer;
+
+        // Exact v3.92 Zero-Rescan In-Memory Order Index + Disk Cache state
+        private sealed class OrderIndexEntry
+        {
+            public long LastWriteUtcTicks;
+            public DateTime OrderDate;
+            public string Cabin = "";
+            public string OrderId = "";
+            public string FullPath = "";
+        }
+
+        private readonly ConcurrentDictionary<string, OrderIndexEntry> _orderCabinIndex =
+            new ConcurrentDictionary<string, OrderIndexEntry>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, CabinOrderInfo> _parsedOrderDetailsCache =
+            new ConcurrentDictionary<string, CabinOrderInfo>(StringComparer.OrdinalIgnoreCase);
+        private volatile bool _isOrderIndexLoadedFromDisk;
+        private volatile bool _hasCompletedSessionOrderScan;
+        private string _indexedOrdersRootPath = "";
+        private string _indexedCruiseVoyage = "";
+        private readonly SemaphoreSlim _orderScanSemaphore = new SemaphoreSlim(1, 1);
 
         public event Action? AppReady;
         public event Action? StartupFailed;
@@ -1058,39 +1081,96 @@ namespace LabTools
 
         private CabinOrderInfo? FindOrderById(string orderId, CancellationToken token)
         {
-            DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(_config.CurrentVoyage);
+            string currentVoyage = LabEngine.GetNetworkVoyage(_config);
+            DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyage);
+            string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
+            string printedDir = !string.IsNullOrWhiteSpace(_config.PrintedFolder) ? _config.PrintedFolder : @"Z:\Printed";
 
-            // Check OrdersFolder for {orderId}.txt
-            if (!string.IsNullOrWhiteSpace(_config.OrdersFolder) && Directory.Exists(_config.OrdersFolder))
+            // 1. Instant <1ms hit from in-memory order index (covers YYYYMMDD\<OrderID>\<OrderID>.txt)
+            var indexedHit = _orderCabinIndex.Values.FirstOrDefault(v =>
+                v.OrderId.Equals(orderId, StringComparison.OrdinalIgnoreCase) &&
+                (!cutoff.HasValue || v.OrderDate >= cutoff.Value) &&
+                File.Exists(v.FullPath));
+            if (indexedHit != null)
             {
-                string directTxt = Path.Combine(_config.OrdersFolder, orderId + ".txt");
-                if (File.Exists(directTxt))
+                if (_parsedOrderDetailsCache.TryGetValue(indexedHit.FullPath, out CabinOrderInfo? cachedInfo))
+                    return cachedInfo;
+
+                string text = Program.SafeReadAllText(indexedHit.FullPath);
+                if (!string.IsNullOrEmpty(text))
+                {
+                    var parsed = LabEngine.ParseOrderFileContent(indexedHit.FullPath, orderId, indexedHit.Cabin, text, printedDir);
+                    _parsedOrderDetailsCache[indexedHit.FullPath] = parsed;
+                    return parsed;
+                }
+            }
+
+            // 2. Recursive pruned scan across OrdersFolder (including YYYYMMDD\<OrderID>\<OrderID>.txt)
+            if (!string.IsNullOrWhiteSpace(ordersDir) && Directory.Exists(ordersDir))
+            {
+                string directTxt = Path.Combine(ordersDir, orderId + ".txt");
+                if (File.Exists(directTxt) && LabEngine.IsOrderFileWithinCruiseWindow(directTxt, cutoff))
                 {
                     string text = Program.SafeReadAllText(directTxt);
                     string cab = LabEngine.ExtractCabinFastFromHeader(directTxt);
-                    return LabEngine.ParseOrderFileContent(directTxt, orderId, cab, text, _config.PrintedFolder);
+                    return LabEngine.ParseOrderFileContent(directTxt, orderId, cab, text, printedDir);
                 }
 
                 try
                 {
-                    foreach (var sd in new DirectoryInfo(_config.OrdersFolder).EnumerateDirectories())
+                    var pendingDirs = new Stack<DirectoryInfo>();
+                    pendingDirs.Push(new DirectoryInfo(ordersDir));
+
+                    while (pendingDirs.Count > 0)
                     {
                         if (token.IsCancellationRequested) break;
-                        if (LabEngine.ShouldSkipSubfolderDuringOrderScan(sd, cutoff)) continue;
-                        string candidate = Path.Combine(sd.FullName, orderId + ".txt");
-                        if (File.Exists(candidate))
+                        DirectoryInfo currDir = pendingDirs.Pop();
+                        string dirName = currDir.Name;
+
+                        bool isDateFolder = dirName.Length == 8 &&
+                                            dirName.StartsWith("20", StringComparison.Ordinal) &&
+                                            DateTime.TryParseExact(dirName, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
+                        if (isDateFolder)
                         {
-                            string text = Program.SafeReadAllText(candidate);
-                            string cab = LabEngine.ExtractCabinFastFromHeader(candidate);
-                            return LabEngine.ParseOrderFileContent(candidate, orderId, cab, text, _config.PrintedFolder);
+                            string fastOrderTxt = Path.Combine(currDir.FullName, orderId, orderId + ".txt");
+                            if (File.Exists(fastOrderTxt) && LabEngine.IsOrderFileWithinCruiseWindow(fastOrderTxt, cutoff))
+                            {
+                                string text = Program.SafeReadAllText(fastOrderTxt);
+                                string cab = LabEngine.ExtractCabinFastFromHeader(fastOrderTxt);
+                                return LabEngine.ParseOrderFileContent(fastOrderTxt, orderId, cab, text, printedDir);
+                            }
+                        }
+
+                        string directInSub = Path.Combine(currDir.FullName, orderId + ".txt");
+                        if (File.Exists(directInSub) && LabEngine.IsOrderFileWithinCruiseWindow(directInSub, cutoff))
+                        {
+                            string text = Program.SafeReadAllText(directInSub);
+                            string cab = LabEngine.ExtractCabinFastFromHeader(directInSub);
+                            return LabEngine.ParseOrderFileContent(directInSub, orderId, cab, text, printedDir);
+                        }
+
+                        IEnumerable<DirectoryInfo>? subDirs = null;
+                        try { subDirs = currDir.EnumerateDirectories(); } catch { }
+                        if (subDirs != null)
+                        {
+                            foreach (DirectoryInfo sd in subDirs)
+                            {
+                                if (token.IsCancellationRequested) break;
+                                if ((sd.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                                if (isDateFolder && (sd.Name.Length == 7 || sd.Name.Length == 8) && int.TryParse(sd.Name, out _))
+                                    continue;
+                                if (!LabEngine.ShouldSkipSubfolderDuringOrderScan(sd, cutoff))
+                                    pendingDirs.Push(sd);
+                            }
                         }
                     }
                 }
                 catch { }
             }
 
-            // Fallback: check current voyage Print History.xls
-            string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config);
+            // 3. Fallback: check current voyage Print History.xls
+            string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config, currentVoyage);
             var rec = LabEngine.ReadHistoryRecordsFromFile(historyPath)
                 .LastOrDefault(r => r.OrderId.Equals(orderId, StringComparison.OrdinalIgnoreCase));
             if (rec != null)
@@ -1193,69 +1273,375 @@ namespace LabTools
                 .ToList();
         }
 
+        // ========================================================================
+        // CHECK ORDER IDS (EXACT v3.92 ZERO-RESCAN IN-MEMORY ENGINE + YYYYMMDD FAST PATH)
+        // ========================================================================
+        private static string GetLocalOrderIndexCachePath()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabTools");
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "order_cabin_index_v392.dat");
+        }
+
+        private void EnsureLocalOrderIndexLoaded()
+        {
+            if (_isOrderIndexLoadedFromDisk) return;
+            _isOrderIndexLoadedFromDisk = true;
+            try
+            {
+                string cachePath = GetLocalOrderIndexCachePath();
+                if (!File.Exists(cachePath)) return;
+                foreach (string line in File.ReadAllLines(cachePath, Encoding.UTF8))
+                {
+                    string[] parts = line.Split('\t');
+                    if (parts.Length >= 5 &&
+                        long.TryParse(parts[1], out long writeTicks) &&
+                        long.TryParse(parts[2], out long orderDateTicks))
+                    {
+                        string fullPath = parts[0];
+                        string cabin = parts[3];
+                        string orderId = parts[4];
+                        if (!string.IsNullOrEmpty(cabin))
+                        {
+                            _orderCabinIndex[fullPath] = new OrderIndexEntry
+                            {
+                                LastWriteUtcTicks = writeTicks,
+                                OrderDate = new DateTime(orderDateTicks),
+                                Cabin = cabin,
+                                OrderId = orderId,
+                                FullPath = fullPath
+                            };
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void SaveLocalOrderIndexToDisk()
+        {
+            try
+            {
+                string cachePath = GetLocalOrderIndexCachePath();
+                var sb = new StringBuilder(_orderCabinIndex.Count * 80);
+                foreach (var kvp in _orderCabinIndex)
+                {
+                    var v = kvp.Value;
+                    if (string.IsNullOrEmpty(v.Cabin)) continue;
+                    sb.Append(v.FullPath).Append('\t')
+                      .Append(v.LastWriteUtcTicks).Append('\t')
+                      .Append(v.OrderDate.Ticks).Append('\t')
+                      .Append(v.Cabin).Append('\t')
+                      .Append(v.OrderId).AppendLine();
+                }
+                File.WriteAllText(cachePath, sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private void IndexSingleOrderTicketFile(string fullPath)
+        {
+            try
+            {
+                var fi = new FileInfo(fullPath);
+                if (!fi.Exists) return;
+                DateTime orderDate = fi.CreationTime > fi.LastWriteTime ? fi.CreationTime : fi.LastWriteTime;
+                long writeTicks = fi.LastWriteTimeUtc.Ticks;
+
+                if (_orderCabinIndex.TryGetValue(fullPath, out var existing) &&
+                    existing.LastWriteUtcTicks == writeTicks &&
+                    !string.IsNullOrEmpty(existing.Cabin))
+                {
+                    return;
+                }
+
+                string cabin = LabEngine.ExtractCabinFastFromHeader(fullPath);
+                if (!string.IsNullOrEmpty(cabin))
+                {
+                    string orderId = Path.GetFileNameWithoutExtension(fi.Name);
+                    _orderCabinIndex[fullPath] = new OrderIndexEntry
+                    {
+                        LastWriteUtcTicks = writeTicks,
+                        OrderDate = orderDate,
+                        Cabin = cabin,
+                        OrderId = orderId,
+                        FullPath = fullPath
+                    };
+                    _parsedOrderDetailsCache.TryRemove(fullPath, out _);
+                }
+            }
+            catch { }
+        }
+
+        private void EnsureSessionOrderIndexReady(string ordersDir, DateTime? cruiseCutoff, string currentVoyage, bool forceRefreshIfEmpty)
+        {
+            EnsureLocalOrderIndexLoaded();
+
+            if (!forceRefreshIfEmpty &&
+                _hasCompletedSessionOrderScan &&
+                _indexedOrdersRootPath.Equals(ordersDir, StringComparison.OrdinalIgnoreCase) &&
+                _indexedCruiseVoyage.Equals(currentVoyage, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _orderScanSemaphore.Wait();
+            try
+            {
+                if (!forceRefreshIfEmpty &&
+                    _hasCompletedSessionOrderScan &&
+                    _indexedOrdersRootPath.Equals(ordersDir, StringComparison.OrdinalIgnoreCase) &&
+                    _indexedCruiseVoyage.Equals(currentVoyage, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                var uncachedFiles = new List<OrderIndexEntry>();
+                var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                var dirsToScan = new Stack<DirectoryInfo>();
+                dirsToScan.Push(new DirectoryInfo(ordersDir));
+
+                while (dirsToScan.Count > 0)
+                {
+                    DirectoryInfo currentDir = dirsToScan.Pop();
+                    string dirName = currentDir.Name;
+
+                    // SUPER FAST PATH FOR YYYYMMDD DATE FOLDERS (e.g., 20261108, 20261114):
+                    // Inside a YYYYMMDD date folder, Pixels creates 1 subfolder per Order ID (e.g., 2206840\2206840.txt).
+                    // Reading currentDir.EnumerateDirectories() gets all Order IDs & timestamps in a SINGLE SMB call!
+                    bool isDateFolder = dirName.Length == 8 &&
+                                        dirName.StartsWith("20", StringComparison.Ordinal) &&
+                                        DateTime.TryParseExact(dirName, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
+                    IEnumerable<FileInfo>? txtFiles = null;
+                    try { txtFiles = currentDir.EnumerateFiles("*.txt"); } catch { }
+
+                    if (txtFiles != null)
+                    {
+                        foreach (FileInfo fi in txtFiles)
+                        {
+                            DateTime fileTime = fi.CreationTime > fi.LastWriteTime ? fi.CreationTime : fi.LastWriteTime;
+                            if (cruiseCutoff.HasValue && fileTime < cruiseCutoff.Value)
+                                continue;
+
+                            string fullPath = fi.FullName;
+                            seenPaths.Add(fullPath);
+                            long writeTicks = fi.LastWriteTimeUtc.Ticks;
+
+                            if (!_orderCabinIndex.TryGetValue(fullPath, out var cached) ||
+                                cached.LastWriteUtcTicks != writeTicks ||
+                                string.IsNullOrEmpty(cached.Cabin))
+                            {
+                                uncachedFiles.Add(new OrderIndexEntry
+                                {
+                                    FullPath = fullPath,
+                                    OrderId = Path.GetFileNameWithoutExtension(fi.Name),
+                                    LastWriteUtcTicks = writeTicks,
+                                    OrderDate = fileTime
+                                });
+                            }
+                        }
+                    }
+
+                    IEnumerable<DirectoryInfo>? subDirs = null;
+                    try { subDirs = currentDir.EnumerateDirectories(); } catch { }
+                    if (subDirs != null)
+                    {
+                        foreach (DirectoryInfo sd in subDirs)
+                        {
+                            if ((sd.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            string subName = sd.Name;
+
+                            // Inside a YYYYMMDD date folder, resolve <OrderFolder>\<OrderID>.txt directly
+                            if (isDateFolder && (subName.Length == 7 || subName.Length == 8) && int.TryParse(subName, out _))
+                            {
+                                DateTime dirTime = sd.CreationTime > sd.LastWriteTime ? sd.CreationTime : sd.LastWriteTime;
+                                if (cruiseCutoff.HasValue && dirTime < cruiseCutoff.Value)
+                                    continue;
+
+                                string directTxtPath = Path.Combine(sd.FullName, subName + ".txt");
+                                seenPaths.Add(directTxtPath);
+                                long writeTicks = sd.LastWriteTimeUtc.Ticks;
+
+                                if (!_orderCabinIndex.TryGetValue(directTxtPath, out var cached) ||
+                                    cached.LastWriteUtcTicks != writeTicks ||
+                                    string.IsNullOrEmpty(cached.Cabin))
+                                {
+                                    uncachedFiles.Add(new OrderIndexEntry
+                                    {
+                                        FullPath = directTxtPath,
+                                        OrderId = subName,
+                                        LastWriteUtcTicks = writeTicks,
+                                        OrderDate = dirTime
+                                    });
+                                }
+                                continue;
+                            }
+
+                            if (!LabEngine.ShouldSkipSubfolderDuringOrderScan(sd, cruiseCutoff))
+                            {
+                                dirsToScan.Push(sd);
+                            }
+                        }
+                    }
+                }
+
+                // Low-concurrency header reading (2 threads) so SMB never drops reads
+                if (uncachedFiles.Count > 0)
+                {
+                    Parallel.ForEach(
+                        uncachedFiles,
+                        new ParallelOptions { MaxDegreeOfParallelism = 2 },
+                        item =>
+                        {
+                            string cabin = LabEngine.ExtractCabinFastFromHeader(item.FullPath);
+                            if (!string.IsNullOrEmpty(cabin))
+                            {
+                                item.Cabin = cabin;
+                                _orderCabinIndex[item.FullPath] = item;
+                            }
+                        });
+                }
+
+                // Prune any stale/deleted entries from previous cruises
+                foreach (string key in _orderCabinIndex.Keys.ToList())
+                {
+                    if (!seenPaths.Contains(key))
+                    {
+                        _orderCabinIndex.TryRemove(key, out _);
+                        _parsedOrderDetailsCache.TryRemove(key, out _);
+                    }
+                }
+
+                _indexedOrdersRootPath = ordersDir;
+                _indexedCruiseVoyage = currentVoyage;
+                _hasCompletedSessionOrderScan = true;
+
+                _ = Task.Run(SaveLocalOrderIndexToDisk);
+            }
+            finally
+            {
+                _orderScanSemaphore.Release();
+            }
+        }
+
         private object HandleCheckOrders(JsonObject payload)
         {
             string targetCabin = (payload["cabin"]?.GetValue<string>() ?? "").Trim();
-            var matched = new List<CabinOrderInfo>();
-            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(_config.CurrentVoyage);
+            string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
+            string printedDir = !string.IsNullOrWhiteSpace(_config.PrintedFolder) ? _config.PrintedFolder : @"Z:\Printed";
 
-            if (!string.IsNullOrWhiteSpace(_config.OrdersFolder) && Directory.Exists(_config.OrdersFolder))
+            if (!Directory.Exists(ordersDir))
             {
-                var txtFiles = new List<string>();
-                try { txtFiles.AddRange(Directory.EnumerateFiles(_config.OrdersFolder, "*.txt")); } catch { }
+                throw new DirectoryNotFoundException("The Orders folder cannot be found at:\n" + ordersDir + "\n\nPlease check your Settings.");
+            }
 
+            string currentVoyageName = LabEngine.GetNetworkVoyage(_config);
+            DateTime? cruiseCutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyageName);
+            var sw = Stopwatch.StartNew();
+
+            var list = new List<CabinOrderInfo>();
+            var seenOrderIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Ensure session index is ready (0 folder scans if already warmed up!)
+            EnsureSessionOrderIndexReady(ordersDir, cruiseCutoff, currentVoyageName, forceRefreshIfEmpty: false);
+
+            // 2. Filter in-memory index in < 1 millisecond
+            var matchingEntries = _orderCabinIndex.Values
+                .Where(v => v.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase) &&
+                            (!cruiseCutoff.HasValue || v.OrderDate >= cruiseCutoff.Value))
+                .OrderByDescending(v => v.OrderId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            // If 0 matches in memory, do one quick delta refresh to pick up brand-new order folders
+            if (matchingEntries.Count == 0)
+            {
+                EnsureSessionOrderIndexReady(ordersDir, cruiseCutoff, currentVoyageName, forceRefreshIfEmpty: true);
+                matchingEntries = _orderCabinIndex.Values
+                    .Where(v => v.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase) &&
+                                (!cruiseCutoff.HasValue || v.OrderDate >= cruiseCutoff.Value))
+                    .OrderByDescending(v => v.OrderId, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            // 3. Parse full order details ONLY for the matching tickets (and cache parsed result)
+            foreach (var entry in matchingEntries)
+            {
                 try
                 {
-                    foreach (var sd in new DirectoryInfo(_config.OrdersFolder).EnumerateDirectories())
+                    if (seenOrderIds.Add(entry.OrderId))
                     {
-                        if (LabEngine.ShouldSkipSubfolderDuringOrderScan(sd, cutoff)) continue;
-                        try { txtFiles.AddRange(Directory.EnumerateFiles(sd.FullName, "*.txt")); } catch { }
+                        if (!_parsedOrderDetailsCache.TryGetValue(entry.FullPath, out CabinOrderInfo? orderInfo))
+                        {
+                            string fullText = Program.SafeReadAllText(entry.FullPath);
+                            if (!string.IsNullOrEmpty(fullText))
+                            {
+                                orderInfo = LabEngine.ParseOrderFileContent(entry.FullPath, entry.OrderId, targetCabin, fullText, printedDir);
+                                _parsedOrderDetailsCache[entry.FullPath] = orderInfo;
+                            }
+                        }
+                        if (orderInfo != null)
+                        {
+                            list.Add(orderInfo);
+                        }
                     }
                 }
                 catch { }
+            }
 
-                foreach (string txtPath in txtFiles)
+            // 4. Merge with current voyage Unified Print History (with 12:00 PM cruise cutoff)
+            try
+            {
+                string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config, currentVoyageName);
+                foreach (var rec in LabEngine.ReadHistoryRecordsFromFile(historyPath))
                 {
-                    if (!LabEngine.IsOrderFileWithinCruiseWindow(txtPath, cutoff)) continue;
-                    string orderId = Path.GetFileNameWithoutExtension(txtPath);
-                    if (!LabEngine.OrderSearchRegex.IsMatch(orderId)) continue;
-                    if (seenIds.Contains(orderId)) continue;
-
-                    string headerCabin = LabEngine.ExtractCabinFastFromHeader(txtPath);
-                    if (headerCabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase))
+                    if (cruiseCutoff.HasValue && DateTime.TryParse(rec.Timestamp, out DateTime rowDate))
                     {
-                        string content = Program.SafeReadAllText(txtPath);
-                        seenIds.Add(orderId);
-                        matched.Add(LabEngine.ParseOrderFileContent(txtPath, orderId, headerCabin, content, _config.PrintedFolder));
+                        if (rowDate < cruiseCutoff.Value) continue;
+                    }
+
+                    if (rec.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase) && seenOrderIds.Add(rec.OrderId))
+                    {
+                        var info = new CabinOrderInfo
+                        {
+                            OrderId = rec.OrderId,
+                            Cabin = rec.Cabin,
+                            PrintSize = rec.PrintSize,
+                            OrderType = string.IsNullOrWhiteSpace(rec.Category) ? "Package" : rec.Category,
+                            Qty = int.TryParse(rec.Quantity, out int q) ? q : 1,
+                            SourcePath = historyPath
+                        };
+                        foreach (var f in rec.FilesRaw.Split(new[] { " | " }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string safeName = Path.GetFileName(f.Trim());
+                            if (!string.IsNullOrEmpty(safeName))
+                            {
+                                info.FilePaths.Add(Path.Combine(printedDir, safeName));
+                            }
+                        }
+                        list.Add(info);
                     }
                 }
             }
+            catch { }
 
-            // Also include current voyage history records
-            string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config);
-            foreach (var rec in LabEngine.ReadHistoryRecordsFromFile(historyPath))
+            var sorted = list.OrderByDescending(o => o.OrderId, StringComparer.OrdinalIgnoreCase).ToList();
+            sw.Stop();
+            double elapsedSec = sw.Elapsed.TotalSeconds;
+            int indexedCount = _orderCabinIndex.Count;
+
+            string statusMsg = sorted.Count > 0
+                ? $"Found {sorted.Count} order(s) for Cabin {targetCabin} in {elapsedSec:F2}s (Indexed: {indexedCount}). Double-click an order to view photos."
+                : $"No order tickets found for Cabin {targetCabin} in current cruise ({currentVoyageName}) [{elapsedSec:F2}s | Indexed: {indexedCount}].";
+
+            return new
             {
-                if (rec.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase) && !seenIds.Contains(rec.OrderId))
-                {
-                    seenIds.Add(rec.OrderId);
-                    var paths = rec.FilesRaw.Split(new[] { " | " }, StringSplitOptions.RemoveEmptyEntries)
-                        .Select(fn => ResolvePhotoPath(fn.Trim()))
-                        .ToList();
-                    matched.Add(new CabinOrderInfo
-                    {
-                        OrderId = rec.OrderId,
-                        Cabin = rec.Cabin,
-                        PrintSize = rec.PrintSize,
-                        OrderType = string.IsNullOrWhiteSpace(rec.Category) ? "Package" : rec.Category,
-                        Qty = int.TryParse(rec.Quantity, out int q) ? q : 1,
-                        SourcePath = historyPath,
-                        FilePaths = paths
-                    });
-                }
-            }
-
-            return matched.OrderByDescending(o => o.OrderId, StringComparer.OrdinalIgnoreCase).ToList();
+                orders = sorted,
+                elapsedSeconds = elapsedSec,
+                indexedCount,
+                statusMessage = statusMsg
+            };
         }
 
         private object HandlePrint(JsonObject payload)
@@ -1643,6 +2029,8 @@ namespace LabTools
             _config.CurrentVoyage = voyage;
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             _config.Save(syncAllFoldersAcrossPcs: false);
+            _hasCompletedSessionOrderScan = false;
+            TriggerBackgroundOrderIndexWarmup();
             var history = LabEngine.ReadHistoryRecordsFromFile(LabEngine.GetUnifiedHistoryFilePath(_config, voyage));
             return new { config = SerializeConfigForUi(_config), history };
         }
@@ -1899,7 +2287,19 @@ namespace LabTools
                         {
                             try
                             {
+                                string prevOrdersDir = _config.OrdersFolder;
+                                string prevVoyage = _config.CurrentVoyage;
                                 _config = AppConfig.Load();
+                                if (!string.Equals(prevOrdersDir, _config.OrdersFolder, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _hasCompletedSessionOrderScan = false;
+                                    SetupOrdersIndexWatcher();
+                                }
+                                else if (!string.Equals(prevVoyage, _config.CurrentVoyage, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _hasCompletedSessionOrderScan = false;
+                                    TriggerBackgroundOrderIndexWarmup();
+                                }
                                 var hist = LabEngine.ReadHistoryRecordsFromFile(LabEngine.GetUnifiedHistoryFilePath(_config));
                                 PostEvent("configChanged", new { config = SerializeConfigForUi(_config), history = hist });
                             }
@@ -1984,6 +2384,77 @@ namespace LabTools
                 }
             }
             catch { }
+
+            // 5. Processed Orders recursive *.txt watcher + one-time background index warmup (exact v3.92)
+            SetupOrdersIndexWatcher();
+        }
+
+        private void SetupOrdersIndexWatcher()
+        {
+            try
+            {
+                _ordersIndexWatcher?.Dispose();
+                _ordersIndexWatcher = null;
+                string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
+                if (!Directory.Exists(ordersDir)) return;
+
+                _ordersIndexWatcher = new FileSystemWatcher(ordersDir, "*.txt")
+                {
+                    IncludeSubdirectories = true,
+                    InternalBufferSize = 65536,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
+                };
+
+                FileSystemEventHandler onCreatedOrChanged = (_, e) =>
+                {
+                    if (string.IsNullOrEmpty(e.FullPath)) return;
+                    _ = Task.Run(() => IndexSingleOrderTicketFile(e.FullPath));
+                };
+
+                _ordersIndexWatcher.Created += onCreatedOrChanged;
+                _ordersIndexWatcher.Changed += onCreatedOrChanged;
+                _ordersIndexWatcher.Renamed += (_, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.OldFullPath))
+                    {
+                        _orderCabinIndex.TryRemove(e.OldFullPath, out _);
+                        _parsedOrderDetailsCache.TryRemove(e.OldFullPath, out _);
+                    }
+                    if (!string.IsNullOrEmpty(e.FullPath))
+                    {
+                        _ = Task.Run(() => IndexSingleOrderTicketFile(e.FullPath));
+                    }
+                };
+                _ordersIndexWatcher.Deleted += (_, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.FullPath))
+                    {
+                        _orderCabinIndex.TryRemove(e.FullPath, out _);
+                        _parsedOrderDetailsCache.TryRemove(e.FullPath, out _);
+                    }
+                };
+                _ordersIndexWatcher.EnableRaisingEvents = true;
+
+                TriggerBackgroundOrderIndexWarmup();
+            }
+            catch { }
+        }
+
+        private void TriggerBackgroundOrderIndexWarmup()
+        {
+            string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
+            if (!Directory.Exists(ordersDir)) return;
+
+            string voyage = LabEngine.GetNetworkVoyage(_config);
+            DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(voyage);
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    EnsureSessionOrderIndexReady(ordersDir, cutoff, voyage, forceRefreshIfEmpty: false);
+                }
+                catch { }
+            });
         }
 
         private void DisposeWatchers()
@@ -1995,6 +2466,7 @@ namespace LabTools
             _downloadsWatcher?.Dispose();
             _printshopWatcher?.Dispose();
             _hubCanvasWatcher?.Dispose();
+            _ordersIndexWatcher?.Dispose();
             _masterReloadDebounce = null;
             _hubRefreshDebounce = null;
             _canvasRefreshDebounce = null;
@@ -2002,6 +2474,7 @@ namespace LabTools
             _downloadsWatcher = null;
             _printshopWatcher = null;
             _hubCanvasWatcher = null;
+            _ordersIndexWatcher = null;
         }
     }
 }
