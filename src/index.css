@@ -305,4 +305,142 @@
   animation: bananaRespawnPop 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes bananaCriticalTremble {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  20% {
+    transform: translate3d(-4px, 2px, 0) rotate(-3deg);
+  }
+  40% {
+    transform: translate3d(4px, -3px, 0) rotate(3deg);
+  }
+  60% {
+    transform: translate3d(-3px, -2px, 0) rotate(-2.5deg);
+  }
+  80% {
+    transform: translate3d(3px, 3px, 0) rotate(2.5deg);
+  }
+}
 
+@keyframes bananaMegaWindowShake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  10% {
+    transform: translate3d(-12px, -8px, 0);
+  }
+  22% {
+    transform: translate3d(13px, 9px, 0);
+  }
+  34% {
+    transform: translate3d(-10px, 7px, 0);
+  }
+  46% {
+    transform: translate3d(9px, -7px, 0);
+  }
+  58% {
+    transform: translate3d(-6px, 4px, 0);
+  }
+  72% {
+    transform: translate3d(5px, -4px, 0);
+  }
+  86% {
+    transform: translate3d(-2px, 2px, 0);
+  }
+}
+
+@keyframes bananaMegaFlash {
+  0% {
+    opacity: 0.78;
+  }
+  35% {
+    opacity: 0.42;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes bananaMegaCore {
+  0% {
+    opacity: 1;
+    transform: scale(0.2);
+  }
+  30% {
+    opacity: 0.96;
+    transform: scale(1.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(3.4);
+  }
+}
+
+@keyframes bananaMegaRing {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.15);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(3.8);
+  }
+}
+
+@keyframes bananaMegaParticleFly {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(calc(var(--sc, 1) * 0.6));
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(calc(var(--tx, 0px) * 0.55), calc(var(--ty, 0px) * 0.55), 0)
+      rotate(calc(var(--rot, 180deg) * 0.45)) scale(var(--sc, 1.3));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--tx, 0px), calc(var(--ty, 0px) + 75px), 0)
+      rotate(var(--rot, 360deg)) scale(0.35);
+  }
+}
+
+@keyframes bananaMegaSmoke {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(0, 0, 0) scale(0.5);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--tx, 0px), calc(var(--ty, -60px) - 55px), 0)
+      scale(calc(var(--sc, 2) * 2.4));
+  }
+}
+
+.banana-critical-tremble {
+  animation: bananaCriticalTremble 110ms linear infinite;
+}
+
+.banana-mega-window-shake {
+  animation: bananaMegaWindowShake 480ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.banana-mega-flash {
+  animation: bananaMegaFlash 440ms ease-out forwards;
+}
+
+.banana-mega-core {
+  animation: bananaMegaCore 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.banana-mega-ring {
+  animation: bananaMegaRing 820ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.banana-mega-particle-fly {
+  animation: bananaMegaParticleFly 1100ms cubic-bezier(0.16, 0.88, 0.32, 1) forwards;
+}
+
+.banana-mega-smoke {
+  animation: bananaMegaSmoke 1280ms ease-out forwards;
+}

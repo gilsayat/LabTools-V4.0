@@ -2449,7 +2449,7 @@ export default function App() {
             >
               {config.IsDarkModePreference ? 'Slate Dark' : 'Daylight Light'}
             </span>
-            <InteractiveBanana />
+            <InteractiveBanana mode="inflate" />
           </div>
 
           <div className="flex items-center justify-end gap-2 shrink-0">
