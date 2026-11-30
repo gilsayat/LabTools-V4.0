@@ -1592,7 +1592,8 @@ namespace LabTools
             string doneDir = Path.Combine(_config.HubAppCanvasFolder, "Done");
             Directory.CreateDirectory(doneDir);
             string donePath = Path.Combine(doneDir, fileName);
-            File.Move(srcPath, donePath, overwrite: true);
+            if (File.Exists(donePath)) File.Delete(donePath);
+            File.Move(srcPath, donePath);
 
             return new
             {

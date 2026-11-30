@@ -207,7 +207,8 @@ namespace LabTools
                     ClearHiddenAttributesForWrite(tempPath);
                     File.WriteAllText(tempPath, content, Encoding.UTF8);
                     ClearHiddenAttributesForWrite(masterFilePath);
-                    File.Move(tempPath, masterFilePath, overwrite: true);
+                    if (File.Exists(masterFilePath)) File.Delete(masterFilePath);
+                    File.Move(tempPath, masterFilePath);
                     ApplySuperHiddenAttributes(masterFilePath);
                     return;
                 }
