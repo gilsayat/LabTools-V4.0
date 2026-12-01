@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { getBananaHintSchedule } from '../lib/bananaBroadsideRules';
 
 const MAX_CLICKS_SHAKE = 10;
 const MAX_CLICKS_INFLATE = 20;
@@ -81,12 +82,18 @@ const MEGA_BLAST_PARTICLES: BlastParticle[] = [
 
 export interface InteractiveBananaProps {
   mode?: 'shake' | 'inflate';
+  respawnDelayMs?: number;
+  explodedHint?: string;
+  isDark?: boolean;
   onExplode?: () => void;
   onRespawn?: () => void;
 }
 
 export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
   mode = 'shake',
+  respawnDelayMs = RESPAWN_DELAY_MS,
+  explodedHint,
+  isDark = true,
   onExplode,
   onRespawn,
 }) => {
@@ -97,6 +104,7 @@ export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
   const [shakeSeq, setShakeSeq] = useState(0);
   const [shakeDir, setShakeDir] = useState<'left' | 'right' | null>(null);
   const [exploded, setExploded] = useState(false);
+  const [hintPhase, setHintPhase] = useState<'hidden' | 'visible' | 'fading'>('hidden');
   const [justRespawned, setJustRespawned] = useState(false);
   const [portalActive, setPortalActive] = useState(false);
   const [maxBananaPx, setMaxBananaPx] = useState(() =>
@@ -115,6 +123,8 @@ export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
   const portalButtonRef = useRef<HTMLButtonElement | null>(null);
   const resetTimerRef = useRef<number | null>(null);
   const respawnTimerRef = useRef<number | null>(null);
+  const hintShowTimerRef = useRef<number | null>(null);
+  const hintFadeTimerRef = useRef<number | null>(null);
   const blastCleanupRef = useRef<number | null>(null);
   const respawnBadgeTimerRef = useRef<number | null>(null);
   const windowShakeTimerRef = useRef<number | null>(null);
@@ -264,6 +274,14 @@ export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
       window.clearTimeout(respawnTimerRef.current);
       respawnTimerRef.current = null;
     }
+    if (hintShowTimerRef.current !== null) {
+      window.clearTimeout(hintShowTimerRef.current);
+      hintShowTimerRef.current = null;
+    }
+    if (hintFadeTimerRef.current !== null) {
+      window.clearTimeout(hintFadeTimerRef.current);
+      hintFadeTimerRef.current = null;
+    }
     if (blastCleanupRef.current !== null) {
       window.clearTimeout(blastCleanupRef.current);
       blastCleanupRef.current = null;
@@ -358,7 +376,10 @@ export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
       setClickCount(0);
       setShakeDir(null);
       setExploded(true);
+      setHintPhase('hidden');
       onExplodeRef.current?.();
+
+      const hintSchedule = getBananaHintSchedule(respawnDelayMs);
 
       blastCleanupRef.current = window.setTimeout(
         () => {
@@ -367,14 +388,27 @@ export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
         isInflateMode ? 1450 : 1050
       );
 
+      if (explodedHint) {
+        hintShowTimerRef.current = window.setTimeout(() => {
+          setHintPhase('visible');
+          hintShowTimerRef.current = null;
+        }, hintSchedule.showDelayMs);
+
+        hintFadeTimerRef.current = window.setTimeout(() => {
+          setHintPhase('fading');
+          hintFadeTimerRef.current = null;
+        }, hintSchedule.fadeOutStartMs);
+      }
+
       respawnTimerRef.current = window.setTimeout(() => {
+        setHintPhase('hidden');
         setExploded(false);
         setJustRespawned(true);
         onRespawnRef.current?.();
         respawnBadgeTimerRef.current = window.setTimeout(() => {
           setJustRespawned(false);
         }, 520);
-      }, RESPAWN_DELAY_MS);
+      }, hintSchedule.respawnDelayMs);
       return;
     }
 
@@ -446,42 +480,60 @@ export const InteractiveBanana: React.FC<InteractiveBananaProps> = ({
 
   return (
     <>
-      <button
-        ref={buttonRef}
-        type="button"
-        onClick={handleClick}
-        aria-label="Interactive Banana"
-        title="🍌"
-        className="relative inline-flex items-center justify-center w-[28px] h-[28px] rounded-[7px] select-none cursor-pointer transition-transform hover:scale-110 active:scale-95 focus:outline-none"
-      >
-        {exploded ? (
+      <span className="relative inline-flex items-center">
+        <button
+          ref={buttonRef}
+          type="button"
+          onClick={handleClick}
+          disabled={exploded}
+          aria-label="Interactive Banana"
+          title={exploded ? undefined : '🍌'}
+          className={`relative inline-flex items-center justify-center w-[28px] h-[28px] rounded-[7px] select-none transition-transform focus:outline-none ${
+            exploded ? 'pointer-events-none cursor-default' : 'cursor-pointer hover:scale-110 active:scale-95'
+          }`}
+        >
+          {exploded ? (
+            <span
+              className="pointer-events-none inline-block w-[12px] h-[12px] rounded-full banana-scorch-fade"
+              style={{
+                background:
+                  'radial-gradient(circle, rgba(249,115,22,0.55) 0%, rgba(100,116,139,0.28) 55%, transparent 100%)',
+              }}
+            />
+          ) : showInflatedPortal ? (
+            // Reserve exact 28x28 navbar footprint while the giant banana floats smoothly in the top-layer portal
+            <span className="inline-block w-[18px] h-[18px] opacity-0 pointer-events-none" aria-hidden="true">
+              🍌
+            </span>
+          ) : (
+            <span
+              key={shakeSeq}
+              className={`inline-block text-[18px] leading-none will-change-transform ${animClass}`}
+              style={
+                {
+                  '--shake-deg': `${shakeDeg}deg`,
+                  filter: heatGlow,
+                } as React.CSSProperties
+              }
+            >
+              🍌
+            </span>
+          )}
+        </button>
+
+        {/* Tiny non-clickable hidden-game whisper anchored to the empty banana slot until respawn */}
+        {exploded && explodedHint && hintPhase !== 'hidden' && (
           <span
-            className="pointer-events-none inline-block w-[12px] h-[12px] rounded-full banana-scorch-fade"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(249,115,22,0.55) 0%, rgba(100,116,139,0.28) 55%, transparent 100%)',
-            }}
-          />
-        ) : showInflatedPortal ? (
-          // Reserve exact 28x28 navbar footprint while the giant banana floats smoothly in the top-layer portal
-          <span className="inline-block w-[18px] h-[18px] opacity-0 pointer-events-none" aria-hidden="true">
-            🍌
-          </span>
-        ) : (
-          <span
-            key={shakeSeq}
-            className={`inline-block text-[18px] leading-none will-change-transform ${animClass}`}
-            style={
-              {
-                '--shake-deg': `${shakeDeg}deg`,
-                filter: heatGlow,
-              } as React.CSSProperties
-            }
+            role="status"
+            aria-live="polite"
+            className={`pointer-events-none select-none absolute left-0.5 top-1/2 whitespace-nowrap text-[10.5px] italic font-medium tracking-[0.02em] leading-none banana-hint-whisper ${
+              isDark ? 'banana-hint-whisper-dark' : 'banana-hint-whisper-light'
+            } ${hintPhase === 'fading' ? 'banana-hint-fading' : ''}`}
           >
-            🍌
+            {explodedHint}
           </span>
         )}
-      </button>
+      </span>
 
       {/* Smooth 60fps Giant Inflating Banana Portal (Top-Bar Mode Only) */}
       {showInflatedPortal &&

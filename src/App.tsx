@@ -2464,7 +2464,12 @@ export default function App() {
             >
               {config.IsDarkModePreference ? 'Slate Dark' : 'Daylight Light'}
             </span>
-            <InteractiveBanana mode="inflate" />
+            <InteractiveBanana
+              mode="inflate"
+              respawnDelayMs={10000}
+              explodedHint="Go find the banana"
+              isDark={config.IsDarkModePreference}
+            />
           </div>
 
           <div className="flex items-center justify-end gap-2 shrink-0">
