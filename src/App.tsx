@@ -60,6 +60,7 @@ import { OrderPhotoViewerModal } from './components/OrderPhotoViewerModal';
 import { BorderAdjustModal } from './components/BorderAdjustModal';
 import { HelpModal } from './components/HelpModal';
 import { InteractiveBanana } from './components/InteractiveBanana';
+import { BananaBroadsideModal } from './components/BananaBroadsideModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
@@ -251,6 +252,7 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [viewerOrder, setViewerOrder] = useState<CabinOrderInfo | null>(null);
   const [borderQueue, setBorderQueue] = useState<BorderQueueState | null>(null);
+  const [bananaGameOpen, setBananaGameOpen] = useState(false);
 
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -651,6 +653,15 @@ export default function App() {
   // ========================================================================
   const runSearch = useCallback(
     (rawQuery: string, options?: { preserveCabin?: string }) => {
+      const query = rawQuery.trim();
+
+      // Hidden arcade trigger: searching "banana" opens Banana Broadside overlay with zero side effects
+      if (query.toLowerCase() === 'banana') {
+        searchInputRef.current?.blur();
+        setBananaGameOpen(true);
+        return;
+      }
+
       if (searchTimerRef.current) {
         window.clearTimeout(searchTimerRef.current);
       }
@@ -658,7 +669,6 @@ export default function App() {
         window.clearTimeout(progressHideTimerRef.current);
       }
 
-      const query = rawQuery.trim();
       resetActiveTaskWorkspace();
       if (options?.preserveCabin) {
         setCabinNumber(options.preserveCabin);
@@ -2163,6 +2173,7 @@ export default function App() {
   useEffect(() => {
     const hasBlockingModal =
       !!prompt ||
+      bananaGameOpen ||
       !!borderQueue ||
       !!viewerOrder ||
       importModalOpen ||
@@ -2176,6 +2187,9 @@ export default function App() {
       if (e.key === 'Escape') {
         if (prompt) {
           setPrompt(null);
+        } else if (bananaGameOpen) {
+          // Handled inside BananaBroadsideModal (1st Esc pauses, 2nd Esc exits)
+          return;
         } else if (borderQueue) {
           setBorderQueue(null);
           setStatusMessage('Print job cancelled during border adjustment.');
@@ -2237,6 +2251,7 @@ export default function App() {
     };
   }, [
     prompt,
+    bananaGameOpen,
     borderQueue,
     viewerOrder,
     importModalOpen,
@@ -2346,10 +2361,10 @@ export default function App() {
       <div
         className={
           isDesktopHost
-            ? `w-full h-full border overflow-hidden flex flex-col transition-colors duration-200 ${
+            ? `relative w-full h-full border overflow-hidden flex flex-col transition-colors duration-200 ${
                 isDragOver ? 'ring-2 ring-inset ring-[#1884F7]' : ''
               }`
-            : `w-full max-w-[960px] md:h-[788px] rounded-[10px] border shadow-2xl overflow-hidden flex flex-col transition-colors duration-200 ${
+            : `relative w-full max-w-[960px] md:h-[788px] rounded-[10px] border shadow-2xl overflow-hidden flex flex-col transition-colors duration-200 ${
                 isDragOver ? 'ring-2 ring-[#1884F7]' : ''
               }`
         }
@@ -3421,6 +3436,13 @@ export default function App() {
             </span>
           </div>
         </footer>
+
+        {/* Full-Window Blurred Overlay Mini-Game */}
+        <BananaBroadsideModal
+          open={bananaGameOpen}
+          palette={palette}
+          onClose={() => setBananaGameOpen(false)}
+        />
       </div>
 
       {/* MODALS */}
