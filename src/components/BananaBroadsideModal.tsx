@@ -457,6 +457,7 @@ interface SimState {
     x: number;
     y: number;
     vx: number;
+    vy: number;
     tilt: number;
     recoil: number;
     muzzleFlash: number;
@@ -467,10 +468,14 @@ interface SimState {
   input: {
     left: boolean;
     right: boolean;
+    up: boolean;
+    down: boolean;
     spaceFire: boolean;
     pointerFire: boolean;
     mouseX: number | null;
+    mouseY: number | null;
     lastPointerClientX: number | null;
+    lastPointerClientY: number | null;
   };
   bananas: BananaProjectile[];
   lasers: LaserBeam[];
@@ -579,6 +584,7 @@ function createInitialSim(bestScore: number, arenaW: number, arenaH: number): Si
       x: safeW / 2,
       y: safeH - 46,
       vx: 0,
+      vy: 0,
       tilt: 0,
       recoil: 0,
       muzzleFlash: 0,
@@ -589,10 +595,14 @@ function createInitialSim(bestScore: number, arenaW: number, arenaH: number): Si
     input: {
       left: false,
       right: false,
+      up: false,
+      down: false,
       spaceFire: false,
       pointerFire: false,
       mouseX: null,
+      mouseY: null,
       lastPointerClientX: null,
+      lastPointerClientY: null,
     },
     bananas: [],
     lasers: [],
@@ -3137,6 +3147,8 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     if (!sim) return;
     sim.input.left = false;
     sim.input.right = false;
+    sim.input.up = false;
+    sim.input.down = false;
     sim.input.spaceFire = false;
     sim.input.pointerFire = false;
   }, []);
@@ -3206,6 +3218,8 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       sim.status = 'GAME_OVER';
       sim.input.left = false;
       sim.input.right = false;
+      sim.input.up = false;
+      sim.input.down = false;
       sim.input.spaceFire = false;
       sim.input.pointerFire = false;
       clearSavedVoyage();
@@ -3660,38 +3674,54 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
           sim.status = 'VICTORY';
           sim.input.left = false;
           sim.input.right = false;
+          sim.input.up = false;
+          sim.input.down = false;
           sim.input.spaceFire = false;
           sim.input.pointerFire = false;
         }
         return;
       }
 
-      // Ship steering (Keyboard A/D / Arrows OR Optional Mouse X)
+      // Full 2D Ship steering (Keyboard WASD / Arrow Keys OR Mouse X & Y)
       const { ship, input } = sim;
-      ship.y = H - 46;
       if (ship.fireCooldown > 0) ship.fireCooldown = Math.max(0, ship.fireCooldown - dt);
       if (ship.invulnTimer > 0) ship.invulnTimer = Math.max(0, ship.invulnTimer - dt);
       if (ship.recoil > 0) ship.recoil = Math.max(0, ship.recoil - dt * 26);
       if (ship.muzzleFlash > 0) ship.muzzleFlash = Math.max(0, ship.muzzleFlash - dt);
 
-      const moveDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      const moveX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      const moveY = (input.down ? 1 : 0) - (input.up ? 1 : 0);
       const prevX = ship.x;
-      if (moveDir !== 0) {
-        ship.x += moveDir * SHIP_SPEED * dt;
-      } else if (input.mouseX !== null) {
-        const diff = input.mouseX - ship.x;
+      const prevY = ship.y;
+
+      if (moveX !== 0 || moveY !== 0) {
+        const mag = Math.hypot(moveX, moveY) || 1;
+        ship.x += (moveX / mag) * SHIP_SPEED * dt;
+        ship.y += (moveY / mag) * SHIP_SPEED * dt;
+      } else if (input.mouseX !== null || input.mouseY !== null) {
+        const targetX = input.mouseX ?? ship.x;
+        const targetY = input.mouseY ?? ship.y;
+        const dx = targetX - ship.x;
+        const dy = targetY - ship.y;
+        const dist = Math.hypot(dx, dy);
         const maxStep = SHIP_SPEED * 1.45 * dt;
-        if (Math.abs(diff) <= maxStep) {
-          ship.x = input.mouseX;
-        } else {
-          ship.x += Math.sign(diff) * maxStep;
+        if (dist <= maxStep) {
+          ship.x = targetX;
+          ship.y = targetY;
+        } else if (dist > 0) {
+          ship.x += (dx / dist) * maxStep;
+          ship.y += (dy / dist) * maxStep;
         }
       }
 
       const minX = SHIP_HALF_W + 14;
       const maxX = W - SHIP_HALF_W - 14;
+      const minY = Math.max(92, Math.round(H * 0.22));
+      const maxY = H - 38;
       ship.x = Math.max(minX, Math.min(maxX, ship.x));
+      ship.y = Math.max(minY, Math.min(maxY, ship.y));
       ship.vx = dt > 0 ? (ship.x - prevX) / dt : 0;
+      ship.vy = dt > 0 ? (ship.y - prevY) / dt : 0;
       const targetTilt = Math.max(-0.14, Math.min(0.14, ship.vx * 0.00032));
       ship.tilt += (targetTilt - ship.tilt) * Math.min(1, dt * 14);
 
@@ -5258,6 +5288,17 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
           continue;
         }
 
+        // Boss direct body collision when sailing too close to a boss
+        if (
+          m.kind === 'boss' &&
+          (m.splitInvuln ?? 0) <= 0 &&
+          ship.invulnTimer <= 0 &&
+          Math.hypot(m.x - ship.x, m.y - ship.y) < m.radius * 0.78 + 20
+        ) {
+          damageHull(sim, 1, true);
+          if (sim.status !== 'PLAYING') return;
+        }
+
         // Monster reaches bottom shoreline
         if (m.kind !== 'boss' && m.y + m.radius >= H - 14) {
           sim.monsters.splice(i, 1);
@@ -5653,10 +5694,13 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         const { w, h } = measureStage();
         if (w === sim.arenaW && h === sim.arenaH) return;
         const scaleX = w / sim.arenaW;
+        const scaleY = h / sim.arenaH;
         sim.arenaW = w;
         sim.arenaH = h;
+        const minY = Math.max(92, Math.round(h * 0.22));
+        const maxY = h - 38;
         sim.ship.x = Math.max(SHIP_HALF_W + 14, Math.min(w - SHIP_HALF_W - 14, sim.ship.x * scaleX));
-        sim.ship.y = h - 46;
+        sim.ship.y = Math.max(minY, Math.min(maxY, sim.ship.y * scaleY));
         for (const m of sim.monsters) {
           m.baseX *= scaleX;
           m.x *= scaleX;
@@ -5713,10 +5757,22 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         e.preventDefault();
         sim.input.left = true;
         sim.input.mouseX = null;
+        sim.input.mouseY = null;
       } else if (e.key === 'ArrowRight' || lower === 'd') {
         e.preventDefault();
         sim.input.right = true;
         sim.input.mouseX = null;
+        sim.input.mouseY = null;
+      } else if (e.key === 'ArrowUp' || lower === 'w') {
+        e.preventDefault();
+        sim.input.up = true;
+        sim.input.mouseX = null;
+        sim.input.mouseY = null;
+      } else if (e.key === 'ArrowDown' || lower === 's') {
+        e.preventDefault();
+        sim.input.down = true;
+        sim.input.mouseX = null;
+        sim.input.mouseY = null;
       }
     };
 
@@ -5734,6 +5790,10 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         sim.input.left = false;
       } else if (e.key === 'ArrowRight' || lower === 'd') {
         sim.input.right = false;
+      } else if (e.key === 'ArrowUp' || lower === 'w') {
+        sim.input.up = false;
+      } else if (e.key === 'ArrowDown' || lower === 's') {
+        sim.input.down = false;
       }
     };
 
@@ -5763,14 +5823,18 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
 
   if (!open) return null;
 
-  const mapPointerToArenaX = (clientX: number): number | null => {
+  const mapPointerToArena = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
     const sim = simRef.current;
     if (!canvas || !sim) return null;
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0) return null;
-    const ratio = (clientX - rect.left) / rect.width;
-    return Math.max(0, Math.min(sim.arenaW, ratio * sim.arenaW));
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const rx = (clientX - rect.left) / rect.width;
+    const ry = (clientY - rect.top) / rect.height;
+    return {
+      x: Math.max(0, Math.min(sim.arenaW, rx * sim.arenaW)),
+      y: Math.max(0, Math.min(sim.arenaH, ry * sim.arenaH)),
+    };
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -5778,14 +5842,20 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     if (!sim || sim.status !== 'PLAYING') return;
     if (
       sim.input.lastPointerClientX !== null &&
-      Math.abs(e.clientX - sim.input.lastPointerClientX) < 2
+      sim.input.lastPointerClientY !== null &&
+      Math.hypot(
+        e.clientX - sim.input.lastPointerClientX,
+        e.clientY - sim.input.lastPointerClientY
+      ) < 2
     ) {
       return;
     }
     sim.input.lastPointerClientX = e.clientX;
-    const arenaX = mapPointerToArenaX(e.clientX);
-    if (arenaX !== null) {
-      sim.input.mouseX = arenaX;
+    sim.input.lastPointerClientY = e.clientY;
+    const pt = mapPointerToArena(e.clientX, e.clientY);
+    if (pt) {
+      sim.input.mouseX = pt.x;
+      sim.input.mouseY = pt.y;
     }
   };
 
@@ -5794,9 +5864,10 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     const sim = simRef.current;
     if (!sim || sim.status !== 'PLAYING') return;
     blurActiveElement();
-    const arenaX = mapPointerToArenaX(e.clientX);
-    if (arenaX !== null) {
-      sim.input.mouseX = arenaX;
+    const pt = mapPointerToArena(e.clientX, e.clientY);
+    if (pt) {
+      sim.input.mouseX = pt.x;
+      sim.input.mouseY = pt.y;
     }
     sim.input.pointerFire = true;
     triggerWeaponFire(sim);
@@ -6246,7 +6317,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       {/* Slim Translucent Bottom Controls Strip */}
       <div className="px-4 py-1.5 border-t border-sky-300/20 bg-[#071B30]/75 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 shrink-0">
         <div>
-          <strong className="text-white">Move:</strong> A / D, ← / → or Mouse
+          <strong className="text-white">Move:</strong> W A S D, Arrow Keys or Mouse
           <span className="mx-2 opacity-50">·</span>
           <strong className="text-white">Attack:</strong> Spacebar or Click
         </div>

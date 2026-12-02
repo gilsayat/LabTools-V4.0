@@ -1,6 +1,6 @@
 import { AppConfig, BorderLayoutMode, CustomTemplateRecord, MediaSizeRule, ThemePalette } from '../types';
 
-export const APP_TITLE = 'LabTools v4.92';
+export const APP_TITLE = 'LabTools v4.2';
 export const PUBLISHER = 'Gil Sayat';
 
 export const DEFAULT_MEDIA_SIZES: string[] = [

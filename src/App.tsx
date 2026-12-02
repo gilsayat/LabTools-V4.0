@@ -86,8 +86,10 @@ const DEFAULT_PORTHOLE_8IN_PATH =
   'z:\\photolab\\poborders\\digital borders unzip\\misc\\PORTHOLE.png';
 const DEFAULT_MINI_PORTHOLE_PATH = 'Z:\\PhotoLab\\Borders\\Misc\\MiniPorthole.png';
 
-function toNativePhotoUrl(fullPath: string): string {
-  return `https://labtools.local/local-photo?path=${encodeURIComponent(fullPath)}`;
+function toNativePhotoUrl(fullPath: string, cabinHint?: string): string {
+  const base = `https://labtools.local/local-photo?path=${encodeURIComponent(fullPath)}`;
+  const cleanCabin = (cabinHint || '').trim();
+  return cleanCabin ? `${base}&cabin=${encodeURIComponent(cleanCabin)}` : base;
 }
 
 interface NativeInitResponse {
@@ -207,6 +209,11 @@ export default function App() {
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewLabel, setPreviewLabel] = useState<string>('');
+  const [previewLoadFailed, setPreviewLoadFailed] = useState(false);
+
+  useEffect(() => {
+    setPreviewLoadFailed(false);
+  }, [previewUrl]);
   const [progress, setProgress] = useState<{ visible: boolean; percent: number }>({
     visible: false,
     percent: 0,
@@ -537,7 +544,7 @@ export default function App() {
   );
 
   const resolvePreviewUrlForPath = useCallback(
-    (fullPath: string): string | undefined => {
+    (fullPath: string, cabinHint?: string): string | undefined => {
       const fileName = getFileNameFromPath(fullPath).toLowerCase();
       const queueMatch = files.find(
         (f) =>
@@ -554,7 +561,7 @@ export default function App() {
       if (hubMatch?.PreviewUrl) return hubMatch.PreviewUrl;
 
       if (isNativeDesktop) {
-        return toNativePhotoUrl(fullPath);
+        return toNativePhotoUrl(fullPath, cabinHint);
       }
 
       const catalogMatch = photoCatalog.find(
@@ -1192,7 +1199,7 @@ export default function App() {
             FullPath: path,
             Checked: true,
             Cabin: order.Cabin,
-            PreviewUrl: resolvePreviewUrlForPath(path),
+            PreviewUrl: resolvePreviewUrlForPath(path, order.Cabin),
           });
           addedCount++;
         }
@@ -3193,12 +3200,17 @@ export default function App() {
               className="shrink-0"
             >
               <div className="w-full h-[182px] rounded-[8px] bg-[#121316] flex items-center justify-center overflow-hidden relative">
-                {previewUrl ? (
+                {previewUrl && !previewLoadFailed ? (
                   <img
                     src={previewUrl}
                     alt={previewLabel || 'Live Photo Preview'}
+                    onError={() => setPreviewLoadFailed(true)}
                     className="w-full h-full object-contain"
                   />
+                ) : previewUrl && previewLoadFailed ? (
+                  <span className="text-[11.5px] text-slate-400 px-3 text-center">
+                    No preview image available
+                  </span>
                 ) : (
                   <IdleLogoCanvas />
                 )}

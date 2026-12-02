@@ -19,9 +19,9 @@ export const MAX_HULL_DEFAULT = 5;
 export const BANANA_SAVE_STORAGE_KEY = 'labtools_banana_broadside_save_v1';
 export const BANANA_SAVE_VERSION = 2;
 
-// Extra-tanky Iris Eye Art orb durability (8 hits standard Stage 10, 12 hits mutated Stage 40)
-export const IRIS_ORB_HP_STANDARD = 8;
-export const IRIS_ORB_HP_MUTATED = 12;
+// Tanky yet fair Iris Eye Art orb durability (5 hits standard Stage 10, 8 hits mutated Stage 40)
+export const IRIS_ORB_HP_STANDARD = 5;
+export const IRIS_ORB_HP_MUTATED = 8;
 
 export function getIrisOrbMaxHp(isMutated: boolean): number {
   return isMutated ? IRIS_ORB_HP_MUTATED : IRIS_ORB_HP_STANDARD;

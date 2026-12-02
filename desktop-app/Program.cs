@@ -98,7 +98,7 @@ namespace LabTools
             if (!createdNew)
             {
                 MessageBox.Show(
-                    "LabTools v4.92 is already running on this workstation.",
+                    "LabTools v4.2 is already running on this workstation.",
                     MainForm.AppTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information

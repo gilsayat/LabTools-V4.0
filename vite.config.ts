@@ -42,7 +42,7 @@ export default defineConfig({
               id: '/',
               start_url: '/',
               scope: '/',
-              name: 'LabTools v4.92',
+              name: 'LabTools v4.2',
               short_name: 'LabTools',
               description:
                 'Portable Laboratory Workflow Automation System for cruise ship photo labs.',

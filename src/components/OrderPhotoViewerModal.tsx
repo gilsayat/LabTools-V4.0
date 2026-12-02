@@ -6,7 +6,7 @@ import { getFileNameFromPath } from '../lib/sampleData';
 interface OrderPhotoViewerModalProps {
   order: CabinOrderInfo | null;
   palette: ThemePalette;
-  resolvePreviewUrl: (path: string) => string | undefined;
+  resolvePreviewUrl: (path: string, cabinHint?: string) => string | undefined;
   onClose: () => void;
   onImportSelected: (order: CabinOrderInfo, selectedPaths: string[]) => void;
   onAlert: (title: string, message: string, variant?: 'info' | 'warning' | 'error') => void;
@@ -22,6 +22,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
 }) => {
   const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
   const [activePath, setActivePath] = useState<string>('');
+  const [previewError, setPreviewError] = useState<boolean>(false);
 
   useEffect(() => {
     if (order) {
@@ -31,13 +32,19 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
       });
       setCheckedMap(nextMap);
       setActivePath(order.FilePaths[0] || '');
+      setPreviewError(false);
     }
   }, [order]);
+
+  const activePreviewUrl = order && activePath ? resolvePreviewUrl(activePath, order.Cabin) : undefined;
+
+  useEffect(() => {
+    setPreviewError(false);
+  }, [activePreviewUrl]);
 
   if (!order) return null;
 
   const selectedPaths = order.FilePaths.filter((p) => checkedMap[p]);
-  const activePreviewUrl = activePath ? resolvePreviewUrl(activePath) : undefined;
 
   const handleImport = () => {
     if (selectedPaths.length === 0) {
@@ -174,10 +181,11 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                 className="w-full h-[200px] rounded border bg-[#18191D] flex items-center justify-center overflow-hidden"
                 style={{ borderColor: palette.cardBorderColor }}
               >
-                {activePreviewUrl ? (
+                {activePreviewUrl && !previewError ? (
                   <img
                     src={activePreviewUrl}
                     alt={getFileNameFromPath(activePath)}
+                    onError={() => setPreviewError(true)}
                     className="w-full h-full object-contain"
                   />
                 ) : (

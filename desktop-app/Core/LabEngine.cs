@@ -79,7 +79,7 @@ namespace LabTools
     public static class MainForm
     {
         public const string Publisher = "Gil Sayat";
-        public const string AppTitle = "LabTools v4.92";
+        public const string AppTitle = "LabTools v4.2";
 
         public static readonly string[] DefaultMediaSizes = new string[]
         {

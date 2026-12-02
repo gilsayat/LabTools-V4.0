@@ -486,15 +486,15 @@ test('Special weapons stack with normal bananas, upgrade Lv 1-3 on same, and swa
   assert.ok(sched.showDelayMs < sched.fadeOutStartMs);
 });
 
-test('Graffi Star Iris Eye Art orbs are extra tanky (8 HP standard, 12 HP mutated)', () => {
-  assert.equal(IRIS_ORB_HP_STANDARD, 8);
-  assert.equal(IRIS_ORB_HP_MUTATED, 12);
-  assert.equal(getIrisOrbMaxHp(false), 8);
-  assert.equal(getIrisOrbMaxHp(true), 12);
+test('Graffi Star Iris Eye Art orbs are armored yet fair (5 HP standard, 8 HP mutated)', () => {
+  assert.equal(IRIS_ORB_HP_STANDARD, 5);
+  assert.equal(IRIS_ORB_HP_MUTATED, 8);
+  assert.equal(getIrisOrbMaxHp(false), 5);
+  assert.equal(getIrisOrbMaxHp(true), 8);
 
-  // Standard Iris survives 7 banana hits and shatters on the 8th
+  // Standard Iris survives 4 banana hits and shatters on the 5th
   let hp = getIrisOrbMaxHp(false);
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 4; i++) {
     const r = applyHazardDamage(hp, 1);
     assert.equal(r.broken, false);
     hp = r.nextHp;
@@ -504,13 +504,13 @@ test('Graffi Star Iris Eye Art orbs are extra tanky (8 HP standard, 12 HP mutate
   assert.equal(finalStd.broken, true);
   assert.equal(finalStd.nextHp, 0);
 
-  // Mutated Iris takes 12 hits of 1 dmg (or 4 hits of 3 dmg Nikon DSLR)
+  // Mutated Iris takes 8 hits of 1 dmg (or 3 hits of 3 dmg Nikon DSLR)
   let mutHp = getIrisOrbMaxHp(true);
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     const r = applyHazardDamage(mutHp, 3);
     assert.equal(r.broken, false);
     mutHp = r.nextHp;
   }
-  assert.equal(mutHp, 3);
+  assert.equal(mutHp, 2);
   assert.equal(applyHazardDamage(mutHp, 3).broken, true);
 });
