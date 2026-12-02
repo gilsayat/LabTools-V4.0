@@ -1,33 +1,69 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Play, RotateCcw, Shield, Trophy, X } from 'lucide-react';
+import { Play, RotateCcw, Save, Shield, Trophy, X } from 'lucide-react';
 import { ThemePalette } from '../types';
 import {
+  BANANA_SAVE_STORAGE_KEY,
+  BananaSaveSnapshot,
+  BossId,
   DEFAULT_LOADOUT,
-  DEWA_SPLIT_TIERS,
   DewaSplitChildSpec,
   DewaSplitTier,
+  IRIS_EYE_PALETTES,
   LaserBeamSpec,
   LaserLevel,
+  MAX_STAGES,
   POWERUP_MIN_COOLDOWN,
   PowerUpKind,
   SpreadLevel,
+  UnifiedBossMood,
   WeaponLoadout,
   applyPowerUpPickup,
   evaluatePowerUpDrop,
   getBananaLaunchSpecs,
+  getBaseUnifiedBossMood,
+  getBossCurtainSpecs,
+  getBossStageConfig,
+  getDewaCounterBananaSpec,
   getDewaSplitChildren,
+  getDewaTierConfig,
+  getGilFeastHealAmount,
+  getGraffiHandIrisBarrageSpecs,
   getLaserBeamSpecs,
   getLoadoutDisplayLabel,
   getLoadoutFireCooldown,
-  resolveDewaMood,
+  getRegularStageBlueprint,
+  getStarfishVolleySpecs,
+  parseBananaSave,
+  pickReachableSafeGapX,
   resolveLoadoutOnHullDamage,
   resolvePiercingLaserTargets,
+  resolveUnifiedBossMood,
+  serializeBananaSave,
+  shouldDewaCatchBanana,
+  shouldTriggerGilBananaFeast,
 } from '../lib/bananaBroadsideRules';
+import {
+  createIrisEyeStamps,
+  drawDewaCatchArm,
+  drawEldritchEye,
+  drawEnemyBananaHazard,
+  drawGilChewingOverlay,
+  drawGilFeastArms,
+  drawGraffiHumanHands,
+  drawIrisEyeProjectile,
+  getDewaCatchHandOffset,
+  getGraffiHandOffsets,
+} from '../lib/bananaBroadsideVisuals';
 import bossGilSmileUrl from '../assets/boss-gil-smile.jpg';
 import bossGilUpsetUrl from '../assets/boss-gil-upset.jpg';
 import bossGilMadUrl from '../assets/boss-gil-mad.jpg';
 import bossGilAngryUrl from '../assets/boss-gil-angry.jpg';
-import bossDewaSeriousUrl from '../assets/boss-dewa-serious.jpg';
+import bossGraffiSmileUrl from '../assets/boss-graffi-smile.jpg';
+import bossGraffiUpsetUrl from '../assets/boss-graffi-upset.jpg';
+import bossGraffiMadUrl from '../assets/boss-graffi-mad.jpg';
+import bossGraffiAngryUrl from '../assets/boss-graffi-angry.jpg';
+import bossDewaSmileUrl from '../assets/boss-dewa-smile.jpg';
+import bossDewaUpsetUrl from '../assets/boss-dewa-upset.jpg';
 import bossDewaMadUrl from '../assets/boss-dewa-mad.jpg';
 import bossDewaAngryUrl from '../assets/boss-dewa-angry.jpg';
 
@@ -37,17 +73,21 @@ interface BananaBroadsideModalProps {
   onClose: () => void;
 }
 
-type GameStatus = 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
+type GameStatus = 'RESUME_PROMPT' | 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
 type MonsterKind = 'jelly' | 'crab' | 'angler' | 'mini' | 'boss';
-type BossMood = 'smile' | 'upset' | 'mad' | 'angry';
-type BossId = 'gil' | 'dewa';
+type BossMood = UnifiedBossMood;
 
 interface BossSpriteSet {
   smile: HTMLCanvasElement | null;
   upset: HTMLCanvasElement | null;
   mad: HTMLCanvasElement | null;
   angry: HTMLCanvasElement | null;
-  dewaSerious: HTMLCanvasElement | null;
+  graffiSmile: HTMLCanvasElement | null;
+  graffiUpset: HTMLCanvasElement | null;
+  graffiMad: HTMLCanvasElement | null;
+  graffiAngry: HTMLCanvasElement | null;
+  dewaSmile: HTMLCanvasElement | null;
+  dewaUpset: HTMLCanvasElement | null;
   dewaMad: HTMLCanvasElement | null;
   dewaAngry: HTMLCanvasElement | null;
   fallback: HTMLCanvasElement | null;
@@ -65,8 +105,14 @@ const BOSS_CROP_SPECS: Record<keyof BossSpriteSet, FaceCropSpec> = {
   upset: { srcCx: 0.408, srcCy: 0.495, srcZoom: 1.36 },
   mad: { srcCx: 0.492, srcCy: 0.5, srcZoom: 1.28 },
   angry: { srcCx: 0.495, srcCy: 0.505, srcZoom: 1.26 },
-  // Centered tightly on Boss Dewa's edited non-smiling expression portraits (zero collar, pure black bg)
-  dewaSerious: { srcCx: 0.5, srcCy: 0.495, srcZoom: 1.05 },
+  // Centered tightly on Graffi Star's 4 expression portraits (smiling -> upset -> mad -> angry)
+  graffiSmile: { srcCx: 0.492, srcCy: 0.46, srcZoom: 1.16 },
+  graffiUpset: { srcCx: 0.494, srcCy: 0.46, srcZoom: 1.16 },
+  graffiMad: { srcCx: 0.495, srcCy: 0.47, srcZoom: 1.07 },
+  graffiAngry: { srcCx: 0.498, srcCy: 0.452, srcZoom: 1.13 },
+  // Centered tightly on Boss Dewa's 4 expression portraits (smiling -> upset -> mad -> angry)
+  dewaSmile: { srcCx: 0.5, srcCy: 0.495, srcZoom: 1.05 },
+  dewaUpset: { srcCx: 0.5, srcCy: 0.495, srcZoom: 1.05 },
   dewaMad: { srcCx: 0.5, srcCy: 0.495, srcZoom: 1.05 },
   dewaAngry: { srcCx: 0.5, srcCy: 0.485, srcZoom: 1.07 },
   fallback: { srcCx: 0.44, srcCy: 0.36, srcZoom: 1.65 },
@@ -221,6 +267,9 @@ interface SeaMonster {
   id: number;
   kind: MonsterKind;
   bossId?: BossId;
+  isMutated?: boolean;
+  bossScale?: number;
+  mutatedTint?: boolean;
   splitTier?: DewaSplitTier;
   splitInvuln?: number;
   laneOffsetY?: number;
@@ -249,6 +298,41 @@ interface SeaMonster {
   shieldCooldown?: number;
   shieldActiveTimer?: number;
   barrageToggle?: number;
+  starSpinAngle?: number;
+  starChargeTimer?: number;
+  specialCooldown?: number;
+  specialChargeTimer?: number;
+  specialGapX?: number;
+  specialGapWidth?: number;
+  specialSecondWaveTimer?: number;
+  specialSecondGapX?: number;
+  // Graffi Star Muscular Throwing Arms — Iris Eye Art Barrage
+  handState?: 'hidden' | 'emerging' | 'charging' | 'firing' | 'retracting';
+  handProgress?: number;
+  handTimer?: number;
+  handCooldown?: number;
+  handVolleysLeft?: number;
+  handVolleyGap?: number;
+  handRecoil?: number;
+  handVolleyIndex?: number;
+  leftThrowAnim?: number;
+  rightThrowAnim?: number;
+  // Boss Gil One-Time 20% HP Banana Feast (+50% Max HP Heal)
+  gilFeastUsed?: boolean;
+  gilFeastState?: 'idle' | 'emerging' | 'catching' | 'eating' | 'retracting';
+  gilFeastProgress?: number;
+  gilFeastTimer?: number;
+  gilBananasCaught?: number;
+  gilHealRemaining?: number;
+  gilChompPhase?: number;
+  gilPeelTimer?: number;
+  // Boss Dewa <= 50% HP Banana Catch & Counter-Throw
+  dewaCounterCooldown?: number;
+  dewaCatchState?: 'idle' | 'catching' | 'throwing';
+  dewaCatchSide?: -1 | 1;
+  dewaCatchTimer?: number;
+  dewaCatchProgress?: number;
+  dewaForceCatch?: boolean;
 }
 
 interface InkHazard {
@@ -258,7 +342,10 @@ interface InkHazard {
   vy: number;
   radius: number;
   pulse: number;
-  variant?: 'ink' | 'kraken';
+  variant?: 'ink' | 'kraken' | 'star' | 'iris' | 'spit' | 'enemy_banana';
+  angle?: number;
+  spin?: number;
+  irisPaletteIndex?: number;
 }
 
 interface Particle {
@@ -341,14 +428,16 @@ interface SimState {
   lasers: LaserBeam[];
   powerUps: PowerUpDrop[];
   monsters: SeaMonster[];
+  pendingReinforcements: SeaMonster[][];
   hazards: InkHazard[];
   particles: Particle[];
   popups: FloatingText[];
+  saveToastTimer: number;
 }
 
 const DEFAULT_W = 920;
 const DEFAULT_H = 660;
-const MAX_WAVES = 6;
+const MAX_WAVES = MAX_STAGES;
 const MAX_HULL = 5;
 const SHIP_HALF_W = 40;
 const SHIP_SPEED = 450;
@@ -367,6 +456,40 @@ function readBestScore(): number {
 function writeBestScore(score: number): void {
   try {
     localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(Math.max(0, Math.floor(score))));
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function readSavedVoyage(): BananaSaveSnapshot | null {
+  try {
+    return parseBananaSave(localStorage.getItem(BANANA_SAVE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedVoyage(sim: SimState): BananaSaveSnapshot | null {
+  try {
+    const raw = serializeBananaSave({
+      wave: sim.wave,
+      score: sim.score,
+      hull: Math.max(1, sim.hull),
+      maxHull: sim.maxHull,
+      loadout: sim.ship.loadout,
+      monstersDefeated: sim.monstersDefeated,
+      savedAt: new Date().toISOString(),
+    });
+    localStorage.setItem(BANANA_SAVE_STORAGE_KEY, raw);
+    return parseBananaSave(raw);
+  } catch {
+    return null;
+  }
+}
+
+function clearSavedVoyage(): void {
+  try {
+    localStorage.removeItem(BANANA_SAVE_STORAGE_KEY);
   } catch {
     // ignore storage restrictions
   }
@@ -395,7 +518,7 @@ function createInitialSim(bestScore: number, arenaW: number, arenaH: number): Si
     hullBonus: 0,
     elapsed: 0,
     waveBannerTimer: 1.6,
-    waveBannerText: 'WAVE 1 — COASTAL SWELL',
+    waveBannerText: 'STAGE 1 — COASTAL SWELL',
     waveClearDelay: 0,
     victoryDelay: 0,
     shakeTime: 0,
@@ -425,17 +548,22 @@ function createInitialSim(bestScore: number, arenaW: number, arenaH: number): Si
     lasers: [],
     powerUps: [],
     monsters: [],
+    pendingReinforcements: [],
     hazards: [],
     particles: [],
     popups: [],
+    saveToastTimer: 0,
   };
 }
 
 function createDewaCloneMonster(sim: SimState, spec: DewaSplitChildSpec): SeaMonster {
+  const tierCfg = getDewaTierConfig(spec.splitTier, spec.isMutated);
   return {
     id: sim.nextEntityId++,
     kind: 'boss',
     bossId: 'dewa',
+    isMutated: spec.isMutated,
+    bossScale: tierCfg.scale,
     splitTier: spec.splitTier,
     splitInvuln: spec.splitInvuln,
     laneOffsetY: spec.laneOffsetY,
@@ -453,248 +581,232 @@ function createDewaCloneMonster(sim: SimState, spec: DewaSplitChildSpec): SeaMon
     points: spec.points,
     hitFlash: 0.12,
     attackCooldown: spec.attackCooldown,
-    spawnCooldown: spec.splitTier === 1 ? 6.2 : 99,
+    spawnCooldown: spec.splitTier === 1 ? (spec.isMutated ? 5.0 : 6.0) : 99,
     grimaceTimer: 0,
     hitSquash: 0.7,
     hitTilt: Math.sign(spec.vx) * 0.16,
     steamTimer: 0,
-    swoopCooldown: spec.splitTier === 1 ? 6.4 : 99,
+    swoopCooldown: spec.splitTier === 1 ? (spec.isMutated ? 5.2 : 6.2) : 99,
     swoopState: 'idle',
     swoopTimer: 0,
     shieldCooldown: 99,
     shieldActiveTimer: 0,
     barrageToggle: 0,
+    specialCooldown: spec.splitTier === 1 ? (spec.isMutated ? 4.8 : 5.6) : 99,
+    specialChargeTimer: 0,
+    specialGapX: spec.x,
+    specialGapWidth: spec.isMutated ? 104 : 108,
+    specialSecondWaveTimer: 0,
   };
 }
 
 function spawnWaveEntities(sim: SimState, waveNum: number): void {
   sim.monsters = [];
+  sim.pendingReinforcements = [];
   sim.hazards = [];
 
   const W = sim.arenaW;
-  const speedScale = Math.max(0.85, Math.min(1.25, sim.arenaH / 560));
+  const speedScale = Math.max(0.85, Math.min(1.22, sim.arenaH / 560));
   const nextId = () => sim.nextEntityId++;
 
-  const columnX = (col: number, cols: number, marginRatio = 0.14) => {
-    const left = W * marginRatio;
-    const right = W * (1 - marginRatio);
-    if (cols <= 1) return W / 2;
-    return left + ((right - left) * col) / (cols - 1);
-  };
+  const bossCfg = getBossStageConfig(waveNum);
+  if (bossCfg) {
+    sim.waveBannerText = bossCfg.bannerText;
+    sim.waveBannerTimer = 2.35;
 
-  if (waveNum === 1) {
-    sim.waveBannerText = 'WAVE 1 — COASTAL SWELL';
-    sim.waveBannerTimer = 1.6;
-    const cols = 4;
-    const rows = 2;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const baseX = columnX(c, cols, 0.16) + (r % 2 === 1 ? 24 : -24);
-        sim.monsters.push({
-          id: nextId(),
-          kind: 'jelly',
-          x: baseX,
-          y: -45 - r * 86 - c * 10,
-          baseX,
-          vx: 0,
-          vy: (38 + r * 4) * speedScale,
-          swayAmp: Math.min(68, W * 0.075),
-          swayFreq: 1.4,
-          phase: c * 0.9 + r * 1.4,
-          hp: 1,
-          maxHp: 1,
-          radius: 21,
-          points: 100,
-          hitFlash: 0,
-          attackCooldown: 99,
-          spawnCooldown: 99,
-        });
-      }
-    }
-    return;
-  }
-
-  if (waveNum === 2) {
-    sim.waveBannerText = 'WAVE 2 — REEF RAID';
-    sim.waveBannerTimer = 1.6;
-    for (let i = 0; i < 10; i++) {
-      const row = Math.floor(i / 5);
-      const col = i % 5;
-      const isCrab = row === 0;
-      const baseX = columnX(col, 5, 0.13);
+    if (bossCfg.bossId === 'graffi') {
+      // Stage 10 GRAFFI STAR or Stage 40 MUTATED GRAFFI STAR
+      const isMut = bossCfg.isMutated;
       sim.monsters.push({
         id: nextId(),
-        kind: isCrab ? 'crab' : 'jelly',
-        x: baseX,
-        y: -45 - row * 90 - (col % 2) * 18,
-        baseX,
-        vx: 0,
-        vy: (isCrab ? 40 : 48) * speedScale,
-        swayAmp: Math.min(76, W * 0.085),
-        swayFreq: isCrab ? 1.65 : 1.9,
-        phase: i * 0.75,
-        hp: isCrab ? 2 : 1,
-        maxHp: isCrab ? 2 : 1,
-        radius: isCrab ? 23 : 20,
-        points: isCrab ? 150 : 100,
+        kind: 'boss',
+        bossId: 'graffi',
+        isMutated: isMut,
+        bossScale: bossCfg.scale,
+        x: W / 2,
+        y: isMut ? -125 : -105,
+        baseX: W / 2,
+        vx: isMut ? 205 : 185,
+        vy: 165,
+        swayAmp: 0,
+        swayFreq: 0,
+        phase: 0,
+        hp: bossCfg.maxHp,
+        maxHp: bossCfg.maxHp,
+        radius: bossCfg.radius,
+        points: bossCfg.points,
         hitFlash: 0,
-        attackCooldown: 99,
+        attackCooldown: 0.55,
         spawnCooldown: 99,
+        grimaceTimer: 0,
+        hitSquash: 0,
+        hitTilt: 0,
+        steamTimer: 0,
+        barrageToggle: 0,
+        starSpinAngle: -Math.PI / 2,
+        starChargeTimer: 0,
+        specialCooldown: isMut ? 5.6 : 6.4,
+        specialChargeTimer: 0,
+        specialGapX: W / 2,
+        specialGapWidth: isMut ? 106 : 112,
+        specialSecondWaveTimer: 0,
+        handState: 'hidden',
+        handProgress: 0,
+        handTimer: 0,
+        handCooldown: isMut ? 1.15 : 1.45,
+        handVolleysLeft: 0,
+        handVolleyGap: 0,
+        handRecoil: 0,
+        handVolleyIndex: 0,
+        leftThrowAnim: 0,
+        rightThrowAnim: 0,
       });
+      return;
     }
-    return;
-  }
 
-  if (waveNum === 3) {
-    sim.waveBannerText = 'WAVE 3 — DEEP SURGE';
-    sim.waveBannerTimer = 1.6;
-    for (let i = 0; i < 12; i++) {
-      const row = Math.floor(i / 4);
-      const col = i % 4;
-      const kind: MonsterKind = row === 0 ? 'angler' : row === 1 ? 'crab' : 'jelly';
-      const baseX = columnX(col, 4, 0.15) + (row % 2 === 1 ? 24 : -18);
-      const hp = kind === 'angler' ? 3 : kind === 'crab' ? 2 : 1;
+    if (bossCfg.bossId === 'gil') {
+      // Stage 20 BOSS GIL or Stage 50 MUTATED BOSS GIL
+      const isMut = bossCfg.isMutated;
       sim.monsters.push({
         id: nextId(),
-        kind,
-        x: baseX,
-        y: -50 - row * 92 - (col % 2) * 20,
-        baseX,
-        vx: 0,
-        vy: (kind === 'angler' ? 38 : kind === 'crab' ? 46 : 54) * speedScale,
-        swayAmp: Math.min(86, W * 0.095),
-        swayFreq: kind === 'angler' ? 1.55 : 2.0,
-        phase: col * 1.1 + row * 1.7,
-        hp,
-        maxHp: hp,
-        radius: kind === 'angler' ? 25 : kind === 'crab' ? 23 : 20,
-        points: kind === 'angler' ? 220 : kind === 'crab' ? 150 : 100,
+        kind: 'boss',
+        bossId: 'gil',
+        isMutated: isMut,
+        bossScale: bossCfg.scale,
+        x: W / 2,
+        y: isMut ? -120 : -95,
+        baseX: W / 2,
+        vx: isMut ? 200 : 180,
+        vy: 160,
+        swayAmp: 0,
+        swayFreq: 0,
+        phase: 0,
+        hp: bossCfg.maxHp,
+        maxHp: bossCfg.maxHp,
+        radius: bossCfg.radius,
+        points: bossCfg.points,
         hitFlash: 0,
-        attackCooldown: 99,
-        spawnCooldown: 99,
+        attackCooldown: 0.55,
+        spawnCooldown: isMut ? 3.6 : 4.4,
+        grimaceTimer: 0,
+        hitSquash: 0,
+        hitTilt: 0,
+        steamTimer: 0,
+        barrageToggle: 0,
+        specialCooldown: isMut ? 2.8 : 3.2,
+        specialChargeTimer: 0,
+        specialGapX: W / 2,
+        specialGapWidth: isMut ? 100 : 106,
+        specialSecondWaveTimer: 0,
+        gilFeastUsed: false,
+        gilFeastState: 'idle',
+        gilFeastProgress: 0,
+        gilFeastTimer: 0,
+        gilBananasCaught: 0,
+        gilHealRemaining: 0,
+        gilChompPhase: 0,
+        gilPeelTimer: 0,
       });
+      return;
     }
-    return;
-  }
 
-  if (waveNum === 4) {
-    sim.waveBannerText = 'WAVE 4 — ABYSSAL TIDE';
-    sim.waveBannerTimer = 1.6;
-    for (let i = 0; i < 14; i++) {
-      const row = Math.floor(i / 5);
-      const col = i % 5;
-      const kind: MonsterKind =
-        row === 0 ? 'angler' : row === 1 ? (col % 2 === 0 ? 'angler' : 'crab') : 'crab';
-      const baseX = columnX(col, 5, 0.12) + (row === 2 ? 22 : 0);
-      const hp = kind === 'angler' ? 3 : 2;
-      sim.monsters.push({
-        id: nextId(),
-        kind,
-        x: baseX,
-        y: -50 - row * 92 - (col % 2) * 22,
-        baseX,
-        vx: 0,
-        vy: (kind === 'angler' ? 44 : 52) * speedScale,
-        swayAmp: Math.min(82, W * 0.09),
-        swayFreq: 2.1,
-        phase: i * 0.82,
-        hp,
-        maxHp: hp,
-        radius: kind === 'angler' ? 25 : 22,
-        points: kind === 'angler' ? 240 : 160,
-        hitFlash: 0,
-        attackCooldown: 99,
-        spawnCooldown: 99,
-      });
-    }
-    return;
-  }
-
-  if (waveNum === 5) {
-    // Wave 5 — BOSS GIL (Octopus head replaced with centered cut-out face + thick white edge)
-    sim.waveBannerText = 'WAVE 5 — BOSS GIL';
-    sim.waveBannerTimer = 2.0;
+    // Stage 30 BOSS DEWA or Final Stage 60 MUTATED BOSS DEWA
+    const isMut = bossCfg.isMutated;
+    const primeCfg = getDewaTierConfig(0, isMut);
     sim.monsters.push({
       id: nextId(),
       kind: 'boss',
-      bossId: 'gil',
+      bossId: 'dewa',
+      isMutated: isMut,
+      bossScale: primeCfg.scale,
+      splitTier: 0,
+      splitInvuln: 0,
+      laneOffsetY: 0,
       x: W / 2,
-      y: -95,
+      y: isMut ? -135 : -115,
       baseX: W / 2,
-      vx: 140,
-      vy: 150,
+      vx: primeCfg.baseSpeedX,
+      vy: 175,
       swayAmp: 0,
       swayFreq: 0,
       phase: 0,
-      hp: 55,
-      maxHp: 55,
-      radius: 56,
-      points: 1500,
+      hp: primeCfg.hp,
+      maxHp: primeCfg.hp,
+      radius: primeCfg.radius,
+      points: primeCfg.points,
       hitFlash: 0,
-      attackCooldown: 1.5,
-      spawnCooldown: 5.5,
+      attackCooldown: 0.5,
+      spawnCooldown: isMut ? 3.2 : 3.8,
       grimaceTimer: 0,
       hitSquash: 0,
       hitTilt: 0,
       steamTimer: 0,
+      swoopCooldown: isMut ? 3.6 : 4.2,
+      swoopState: 'idle',
+      swoopTimer: 0,
+      shieldCooldown: isMut ? 4.4 : 5.2,
+      shieldActiveTimer: 0,
+      barrageToggle: 0,
+      specialCooldown: isMut ? 3.0 : 3.4,
+      specialChargeTimer: 0,
+      specialGapX: W / 2,
+      specialGapWidth: isMut ? 100 : 104,
+      specialSecondWaveTimer: 0,
+      dewaCounterCooldown: 0,
+      dewaCatchState: 'idle',
+      dewaCatchSide: 1,
+      dewaCatchTimer: 0,
+      dewaCatchProgress: 0,
     });
     return;
   }
 
-  // Wave 6 — BOSS DEWA (3-Tier Splitting Abyssal Kraken: 75 HP -> 2x40 HP -> 4x22 HP)
-  const primeCfg = DEWA_SPLIT_TIERS[0];
-  sim.waveBannerText = 'FINAL WAVE 6 — BOSS DEWA · THE KRAKEN';
-  sim.waveBannerTimer = 2.4;
-  sim.monsters.push({
-    id: nextId(),
-    kind: 'boss',
-    bossId: 'dewa',
-    splitTier: 0,
-    splitInvuln: 0,
-    laneOffsetY: 0,
-    x: W / 2,
-    y: -115,
-    baseX: W / 2,
-    vx: primeCfg.baseSpeedX,
-    vy: 165,
-    swayAmp: 0,
-    swayFreq: 0,
-    phase: 0,
-    hp: primeCfg.hp,
-    maxHp: primeCfg.hp,
-    radius: primeCfg.radius,
-    points: primeCfg.points,
-    hitFlash: 0,
-    attackCooldown: 0.65,
-    spawnCooldown: 4.4,
-    grimaceTimer: 0,
-    hitSquash: 0,
-    hitTilt: 0,
-    steamTimer: 0,
-    swoopCooldown: 4.8,
-    swoopState: 'idle',
-    swoopTimer: 0,
-    shieldCooldown: 5.8,
-    shieldActiveTimer: 0,
-    barrageToggle: 0,
-  });
+  // Regular Endurance Stage (1..9, 11..19, 21..29, 31..39, 41..49, 51..59)
+  const bp = getRegularStageBlueprint(waveNum);
+  sim.waveBannerText = bp.bannerText;
+  sim.waveBannerTimer = 1.65;
+
+  const leftEdge = W * 0.12;
+  const rightEdge = W * 0.88;
+  const toMonsters = (batch: typeof bp.subWaves[number]): SeaMonster[] =>
+    batch.map((spec) => {
+      const baseX = leftEdge + (rightEdge - leftEdge) * spec.colRatio;
+      return {
+        id: nextId(),
+        kind: spec.kind,
+        mutatedTint: spec.mutatedTint,
+        x: baseX,
+        y: spec.yOffset,
+        baseX,
+        vx: 0,
+        vy: spec.vy * speedScale,
+        swayAmp: Math.min(spec.swayAmp, W * 0.095),
+        swayFreq: spec.swayFreq,
+        phase: spec.phase,
+        hp: spec.hp,
+        maxHp: spec.hp,
+        radius: spec.radius,
+        points: spec.points,
+        hitFlash: 0,
+        attackCooldown: spec.spitCooldown,
+        spawnCooldown: 99,
+      };
+    });
+
+  if (bp.subWaves.length > 0) {
+    sim.monsters = toMonsters(bp.subWaves[0]);
+    for (let i = 1; i < bp.subWaves.length; i++) {
+      sim.pendingReinforcements.push(toMonsters(bp.subWaves[i]));
+    }
+  }
 }
 
 function getBaseBossMood(hp: number, maxHp: number): BossMood {
-  const ratio = maxHp > 0 ? hp / maxHp : 0;
-  if (ratio > 0.75) return 'smile';
-  if (ratio > 0.5) return 'upset';
-  if (ratio > 0.25) return 'mad';
-  return 'angry';
+  return getBaseUnifiedBossMood(hp, maxHp);
 }
 
 function resolveBossMood(m: SeaMonster): BossMood {
-  const base = getBaseBossMood(m.hp, m.maxHp);
-  const grimace = m.grimaceTimer ?? 0;
-  if (grimace <= 0) return base;
-  if (base === 'smile') return grimace > 0.11 ? 'mad' : 'upset';
-  if (base === 'upset') return 'mad';
-  return 'angry';
+  return resolveUnifiedBossMood(m.hp, m.maxHp, m.grimaceTimer ?? 0);
 }
 
 const BOSS_MOOD_META: Record<
@@ -1295,19 +1407,27 @@ function drawSeaMonster(
   ctx: CanvasRenderingContext2D,
   m: SeaMonster,
   elapsed: number,
-  bossSprites: BossSpriteSet
+  bossSprites: BossSpriteSet,
+  irisStamps: HTMLCanvasElement[]
 ): void {
   ctx.save();
   ctx.translate(m.x, m.y);
 
   const hit = m.hitFlash > 0;
   const wiggle = Math.sin(elapsed * 6.5 + m.phase);
+  const mutRegular = Boolean(m.mutatedTint);
 
   if (m.kind === 'jelly' || m.kind === 'mini') {
     const scale = m.kind === 'mini' ? 0.72 : 1;
     ctx.scale(scale, scale);
 
-    ctx.strokeStyle = hit ? '#FFFFFF' : m.kind === 'mini' ? '#C084FC' : '#34D399';
+    ctx.strokeStyle = hit
+      ? '#FFFFFF'
+      : m.kind === 'mini'
+      ? '#C084FC'
+      : mutRegular
+      ? '#E879F9'
+      : '#34D399';
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     for (let t = -2; t <= 2; t++) {
@@ -1318,7 +1438,13 @@ function drawSeaMonster(
       ctx.stroke();
     }
 
-    ctx.fillStyle = hit ? '#FFFFFF' : m.kind === 'mini' ? '#9333EA' : '#10B981';
+    ctx.fillStyle = hit
+      ? '#FFFFFF'
+      : m.kind === 'mini'
+      ? '#9333EA'
+      : mutRegular
+      ? '#7E22CE'
+      : '#10B981';
     ctx.strokeStyle = 'rgba(2, 6, 23, 0.45)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -1335,14 +1461,14 @@ function drawSeaMonster(
       ctx.arc(-6, 0, 3.2, 0, Math.PI * 2);
       ctx.arc(6, 0, 3.2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#FEF08A';
+      ctx.fillStyle = mutRegular ? '#F43F5E' : '#FEF08A';
       ctx.beginPath();
-      ctx.arc(-5.3, -0.8, 1.2, 0, Math.PI * 2);
-      ctx.arc(6.7, -0.8, 1.2, 0, Math.PI * 2);
+      ctx.arc(-5.3, -0.8, 1.3, 0, Math.PI * 2);
+      ctx.arc(6.7, -0.8, 1.3, 0, Math.PI * 2);
       ctx.fill();
     }
   } else if (m.kind === 'crab') {
-    ctx.strokeStyle = hit ? '#FFFFFF' : '#F97316';
+    ctx.strokeStyle = hit ? '#FFFFFF' : mutRegular ? '#D946EF' : '#F97316';
     ctx.lineWidth = 4;
     ctx.lineCap = 'round';
     const clawLift = wiggle * 4;
@@ -1353,13 +1479,13 @@ function drawSeaMonster(
     ctx.lineTo(27, -10 - clawLift);
     ctx.stroke();
 
-    ctx.fillStyle = hit ? '#FFFFFF' : '#EA580C';
+    ctx.fillStyle = hit ? '#FFFFFF' : mutRegular ? '#A21CAF' : '#EA580C';
     ctx.beginPath();
     ctx.arc(-28, -12 + clawLift, 6, 0.4, Math.PI * 1.8);
     ctx.arc(28, -12 - clawLift, 6, 1.4, Math.PI * 2.8);
     ctx.fill();
 
-    ctx.fillStyle = hit ? '#FFFFFF' : '#EF4444';
+    ctx.fillStyle = hit ? '#FFFFFF' : mutRegular ? '#9F1239' : '#EF4444';
     ctx.strokeStyle = 'rgba(2, 6, 23, 0.45)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -1367,14 +1493,14 @@ function drawSeaMonster(
     ctx.fill();
     ctx.stroke();
 
-    ctx.strokeStyle = hit ? '#E2E8F0' : '#991B1B';
+    ctx.strokeStyle = hit ? '#E2E8F0' : mutRegular ? '#4C0519' : '#991B1B';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(0, 3, 13, Math.PI * 1.15, Math.PI * 1.85);
     ctx.stroke();
 
     if (!hit) {
-      ctx.fillStyle = '#FEF9C3';
+      ctx.fillStyle = mutRegular ? '#34D399' : '#FEF9C3';
       ctx.beginPath();
       ctx.arc(-7, -4, 4, 0, Math.PI * 2);
       ctx.arc(7, -4, 4, 0, Math.PI * 2);
@@ -1386,18 +1512,18 @@ function drawSeaMonster(
       ctx.fill();
     }
   } else if (m.kind === 'angler') {
-    ctx.strokeStyle = hit ? '#FFFFFF' : '#67E8F9';
+    ctx.strokeStyle = hit ? '#FFFFFF' : mutRegular ? '#E879F9' : '#67E8F9';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(0, -18);
     ctx.quadraticCurveTo(10, -30, 4 + wiggle * 4, -27);
     ctx.stroke();
-    ctx.fillStyle = '#FEF08A';
+    ctx.fillStyle = mutRegular ? '#34D399' : '#FEF08A';
     ctx.beginPath();
-    ctx.arc(4 + wiggle * 4, -27, 3.8, 0, Math.PI * 2);
+    ctx.arc(4 + wiggle * 4, -27, 4, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = hit ? '#FFFFFF' : '#4338CA';
+    ctx.fillStyle = hit ? '#FFFFFF' : mutRegular ? '#581C87' : '#4338CA';
     ctx.beginPath();
     ctx.moveTo(-20, 0);
     ctx.lineTo(-32, -8 + wiggle * 4);
@@ -1409,7 +1535,7 @@ function drawSeaMonster(
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = hit ? '#FFFFFF' : '#6366F1';
+    ctx.fillStyle = hit ? '#FFFFFF' : mutRegular ? '#7E22CE' : '#6366F1';
     ctx.strokeStyle = 'rgba(2, 6, 23, 0.45)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -1430,7 +1556,7 @@ function drawSeaMonster(
         ctx.lineTo(tx + 1.8, 7);
         ctx.fill();
       }
-      ctx.fillStyle = '#FACC15';
+      ctx.fillStyle = mutRegular ? '#FB7185' : '#FACC15';
       ctx.beginPath();
       ctx.arc(-8, -4, 3.8, 0, Math.PI * 2);
       ctx.arc(8, -4, 3.8, 0, Math.PI * 2);
@@ -1443,19 +1569,23 @@ function drawSeaMonster(
     }
   } else if (m.kind === 'boss') {
     const isDewa = m.bossId === 'dewa';
+    const isGraffi = m.bossId === 'graffi';
+    const isMut = Boolean(m.isMutated);
     const squash = m.hitSquash ?? 0;
     const tilt = m.hitTilt ?? 0;
 
     if (isDewa) {
       // ================================================================
-      // BOSS DEWA — 3-TIER SPLITTING ABYSSAL KRAKEN (1 -> 2 -> 4)
-      // Kraken head replaced by centered face-only cutout with thick white edge
+      // STAGE 30 BOSS DEWA & STAGE 60 MUTATED BOSS DEWA (1 -> 2 -> 4 Kraken)
+      // Unified 4-expression animation: smile -> upset on hit -> mad -> angry
       // ================================================================
       const tier: DewaSplitTier = m.splitTier ?? 0;
-      const tierCfg = DEWA_SPLIT_TIERS[tier];
+      const tierCfg = getDewaTierConfig(tier, isMut);
       const s = tierCfg.scale;
       const ratio = m.maxHp > 0 ? m.hp / m.maxHp : 0;
-      const phase = tier === 2 ? 3 : tier === 1 ? 2 : ratio <= 0.34 ? 3 : ratio <= 0.67 ? 2 : 1;
+      const dewaMood = resolveBossMood(m);
+      const phase =
+        dewaMood === 'angry' || tier === 2 ? 3 : dewaMood === 'mad' || tier === 1 ? 2 : 1;
       const shielded = (m.shieldActiveTimer ?? 0) > 0;
       const telegraphing = m.swoopState === 'telegraph';
       const splitInvuln = (m.splitInvuln ?? 0) > 0;
@@ -1466,49 +1596,56 @@ function drawSeaMonster(
 
       const tentaclePrimary = hit
         ? '#FFFFFF'
-        : tier === 2
+        : isMut
+        ? phase === 3
+          ? '#BE123C'
+          : '#581C87'
+        : tier === 2 || phase === 3
         ? '#F43F5E'
-        : tier === 1
-        ? '#E11D48'
-        : phase === 3
-        ? '#F43F5E'
-        : phase === 2
+        : tier === 1 || phase === 2
         ? '#FB7185'
         : '#0EA5E9';
       const tentacleSecondary = hit
         ? '#E2E8F0'
+        : isMut
+        ? phase === 3
+          ? '#E879F9'
+          : '#9333EA'
         : tier === 2
         ? '#FB923C'
-        : tier === 1
-        ? '#FB7185'
-        : phase === 3
+        : tier === 1 || phase === 3
         ? '#FB7185'
         : phase === 2
         ? '#F97316'
         : '#38BDF8';
-      const suckerColor = tier >= 1 || phase === 3 ? '#FDE047' : '#BAE6FD';
-      const swaySpeed = tier === 2 ? 9.4 : tier === 1 ? 7.6 : phase === 3 ? 9.2 : 6.0;
+      const suckerColor = isMut ? '#34D399' : tier >= 1 || phase === 3 ? '#FDE047' : '#BAE6FD';
+      const swaySpeed = (tier === 2 ? 9.4 : tier === 1 ? 7.6 : phase === 3 ? 9.2 : 6.0) * (isMut ? 1.15 : 1);
 
       const tremble =
-        ((phase === 3 ? 2.1 : phase === 2 ? 1.1 : 0.35) + (telegraphing ? 2.8 : 0) + squash * 2.2) *
+        ((dewaMood === 'angry' ? 2.4 : dewaMood === 'mad' ? 1.3 : dewaMood === 'upset' ? 0.55 : 0.15) +
+          (telegraphing ? 2.8 : 0) +
+          squash * 2.2) *
         s;
       const jitterX = Math.sin(elapsed * 62 + m.phase) * tremble;
       const jitterY = Math.cos(elapsed * 51 + m.phase) * tremble * 0.7;
 
-      // Abyssal Kraken storm aura behind head
-      const auraPulse = 1 + Math.sin(elapsed * (phase === 3 ? 16 : 9) + m.phase) * 0.1;
-      const auraRadius = 104 * s * auraPulse;
+      // Abyssal / Eldritch Kraken storm aura behind head
+      const auraPulse = 1 + Math.sin(elapsed * (phase === 3 || isMut ? 15 : 9) + m.phase) * 0.1;
+      const auraRadius = (isMut ? 120 : 104) * s * auraPulse;
       const auraGrad = ctx.createRadialGradient(0, 0, 32 * s, 0, 0, auraRadius);
       auraGrad.addColorStop(
         0,
         telegraphing
-          ? 'rgba(250, 204, 21, 0.56)'
+          ? 'rgba(250, 204, 21, 0.58)'
+          : isMut
+          ? 'rgba(192, 38, 211, 0.58)'
           : tier === 2 || phase === 3
           ? 'rgba(244, 63, 94, 0.50)'
           : tier === 1 || phase === 2
           ? 'rgba(249, 115, 22, 0.42)'
           : 'rgba(14, 165, 233, 0.40)'
       );
+      auraGrad.addColorStop(0.65, isMut ? 'rgba(159, 18, 57, 0.25)' : 'rgba(14, 165, 233, 0.08)');
       auraGrad.addColorStop(1, 'rgba(14, 165, 233, 0)');
       ctx.fillStyle = auraGrad;
       ctx.beginPath();
@@ -1526,7 +1663,7 @@ function drawSeaMonster(
         ctx.setLineDash([]);
       }
 
-      // Animated Muscular Kraken Tentacles (10 for Prime, 8 for Split x2, 6 for Swarm x4)
+      // Animated Muscular Kraken Tentacles (10..12 for Prime, 8..10 for Split x2, 6..8 for Swarm x4)
       ctx.lineCap = 'round';
       const pairs = tierCfg.tentaclePairs;
       for (let i = -pairs; i <= pairs; i++) {
@@ -1534,17 +1671,19 @@ function drawSeaMonster(
         const side = Math.sign(i);
         const rank = Math.abs(i);
         const isOuter = rank >= pairs - 1;
-        const startX = i * 14 * s;
-        const startY = (isOuter ? 4 + (pairs - rank) * 7 : 26) * s;
-        const wave = Math.sin(elapsed * swaySpeed + i * 0.95 + m.phase) * (isOuter ? 22 : 16) * s;
-        const ctrlX = startX + side * (isOuter ? 46 : 16) * s + wave;
+        const startX = i * 13.5 * s;
+        const startY = (isOuter ? 2 + (pairs - rank) * 7 : 26) * s;
+        const wave = Math.sin(elapsed * swaySpeed + i * 0.95 + m.phase) * (isOuter ? 24 : 17) * s;
+        const ctrlX = startX + side * (isOuter ? 48 : 16) * s + wave;
         const ctrlY = (isOuter ? 34 : 58) * s + (isOuter ? wave * 0.35 : 0);
-        const endX = startX * 1.56 + side * (isOuter ? 54 : 16) * s - wave * 0.72;
-        const endY = (isOuter ? 74 : 92) * s + (isOuter ? Math.cos(elapsed * swaySpeed + i + m.phase) * 14 * s : 0);
+        const endX = startX * 1.56 + side * (isOuter ? 58 : 18) * s - wave * 0.72;
+        const endY =
+          (isOuter ? 78 : 94) * s +
+          (isOuter ? Math.cos(elapsed * swaySpeed + i + m.phase) * 14 * s : 0);
 
-        // Outer dark border stroke for muscular Kraken depth
-        ctx.strokeStyle = 'rgba(2, 6, 23, 0.58)';
-        ctx.lineWidth = Math.max(6.5, (isOuter ? 13.5 : 11.5) * s);
+        // Outer dark border stroke
+        ctx.strokeStyle = isMut ? 'rgba(15, 2, 26, 0.85)' : 'rgba(2, 6, 23, 0.58)';
+        ctx.lineWidth = Math.max(6.5, (isOuter ? 14 : 11.5) * s);
         ctx.beginPath();
         ctx.moveTo(startX, startY);
         ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
@@ -1558,66 +1697,109 @@ function drawSeaMonster(
         ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
         ctx.stroke();
 
-        // Glowing suction-cup accents along each Kraken tentacle
+        // Jagged bone barbs + glowing eldritch eyes on Mutated Boss Dewa tentacles!
         if (!hit) {
-          ctx.fillStyle = suckerColor;
           for (const t of [0.42, 0.68, 0.88]) {
             const mt = 1 - t;
             const px = mt * mt * startX + 2 * mt * t * ctrlX + t * t * endX;
             const py = mt * mt * startY + 2 * mt * t * ctrlY + t * t * endY;
-            ctx.beginPath();
-            ctx.arc(px, py, Math.max(1.4, 2.3 * s), 0, Math.PI * 2);
-            ctx.fill();
+
+            if (isMut && t === 0.68 && rank % 2 === 1) {
+              // Jagged eldritch barb spur jutting off mutated tentacle
+              ctx.fillStyle = '#F43F5E';
+              ctx.beginPath();
+              ctx.moveTo(px, py - 3 * s);
+              ctx.lineTo(px + side * 14 * s, py - 7 * s);
+              ctx.lineTo(px + side * 3 * s, py + 4 * s);
+              ctx.closePath();
+              ctx.fill();
+              drawEldritchEye(ctx, px, py, Math.max(3.6, 5.2 * s), elapsed, i * 1.3 + m.phase, '#34D399', 'rgba(52, 211, 153, 0.45)');
+            } else {
+              ctx.fillStyle = suckerColor;
+              ctx.beginPath();
+              ctx.arc(px, py, Math.max(1.4, 2.3 * s), 0, Math.PI * 2);
+              ctx.fill();
+            }
           }
         }
       }
 
-      // Giant Curved Kraken Lateral Mantle Fins behind upper head
+      // Giant Curved Kraken Lateral Mantle Fins (jagged bio-spined on Stage 60 Mutated Dewa!)
       ctx.fillStyle = hit ? '#FFFFFF' : tentacleSecondary;
-      ctx.strokeStyle = 'rgba(2, 6, 23, 0.55)';
-      ctx.lineWidth = Math.max(1.4, 2 * s);
-      ctx.beginPath();
-      ctx.moveTo(-36 * s, -24 * s);
-      ctx.quadraticCurveTo(-76 * s, (-54 + wiggle * 8) * s, -98 * s, (-32 + wiggle * 9) * s);
-      ctx.quadraticCurveTo(-78 * s, -6 * s, -48 * s, 12 * s);
-      ctx.closePath();
-      ctx.moveTo(36 * s, -24 * s);
-      ctx.quadraticCurveTo(76 * s, (-54 - wiggle * 8) * s, 98 * s, (-32 - wiggle * 9) * s);
-      ctx.quadraticCurveTo(78 * s, -6 * s, 48 * s, 12 * s);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      ctx.strokeStyle = isMut ? '#34D399' : 'rgba(2, 6, 23, 0.55)';
+      ctx.lineWidth = Math.max(1.6, 2.2 * s);
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(side * 36 * s, -24 * s);
+        if (isMut) {
+          // Serrated jagged eldritch crest fin
+          ctx.lineTo(side * 66 * s, (-66 + wiggle * 8) * s);
+          ctx.lineTo(side * 74 * s, (-42 + wiggle * 6) * s);
+          ctx.lineTo(side * 112 * s, (-38 + wiggle * 10) * s);
+          ctx.lineTo(side * 84 * s, (-10 + wiggle * 5) * s);
+          ctx.lineTo(side * 102 * s, (8 + wiggle * 7) * s);
+          ctx.lineTo(side * 48 * s, 14 * s);
+        } else {
+          ctx.quadraticCurveTo(side * 76 * s, (-54 + side * wiggle * 8) * s, side * 98 * s, (-32 + side * wiggle * 9) * s);
+          ctx.quadraticCurveTo(side * 78 * s, -6 * s, side * 48 * s, 12 * s);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
 
-      // BOSS DEWA Centered Face-Only Cutout (replaces Kraken head, thick white edge, NO circle border)
+        if (isMut && !hit) {
+          drawEldritchEye(ctx, side * 72 * s, -22 * s, Math.max(4.5, 6.2 * s), elapsed, side * 2.4 + m.phase, '#FDE047', 'rgba(232, 121, 249, 0.55)');
+        }
+      }
+
+      // Boss Dewa <= 50% HP Muscular Banana Catch & Throw-Back Arm!
+      if ((m.dewaCatchState ?? 'idle') !== 'idle' && (m.dewaCatchProgress ?? 0) > 0.01) {
+        drawDewaCatchArm(ctx, {
+          bossScale: s,
+          isMutated: isMut,
+          catchState: m.dewaCatchState ?? 'idle',
+          side: m.dewaCatchSide ?? 1,
+          progress: m.dewaCatchProgress ?? 0,
+          elapsed,
+        });
+      }
+
+      // BOSS DEWA Centered Face-Only Cutout (smiling -> upset on hit -> mad -> angry)
       const faceW = tierCfg.faceW;
       const faceH = tierCfg.faceH;
+      const chuckleBob = dewaMood === 'smile' && squash <= 0.05 ? Math.sin(elapsed * 7) * 1.5 : 0;
       const scaleX = 1 + squash * 0.13;
       const scaleY = 1 - squash * 0.11;
 
       ctx.save();
-      ctx.translate(jitterX, jitterY - 6 * s);
+      ctx.translate(jitterX, jitterY - 6 * s + chuckleBob);
       ctx.rotate(tilt);
       ctx.scale(scaleX, scaleY);
 
-      const dewaMood = resolveDewaMood(m.hp, m.maxHp, tier, m.grimaceTimer ?? 0);
       const dewaSticker =
         dewaMood === 'angry'
-          ? bossSprites.dewaAngry ?? bossSprites.dewaMad ?? bossSprites.dewaSerious
+          ? bossSprites.dewaAngry ?? bossSprites.dewaMad ?? bossSprites.dewaSmile
           : dewaMood === 'mad'
-          ? bossSprites.dewaMad ?? bossSprites.dewaSerious
-          : bossSprites.dewaSerious;
+          ? bossSprites.dewaMad ?? bossSprites.dewaUpset ?? bossSprites.dewaSmile
+          : dewaMood === 'upset'
+          ? bossSprites.dewaUpset ?? bossSprites.dewaMad ?? bossSprites.dewaSmile
+          : bossSprites.dewaSmile ?? bossSprites.dewaUpset;
       if (dewaSticker) {
         ctx.drawImage(dewaSticker, -faceW / 2, -faceH / 2, faceW, faceH);
       }
 
-      // Subtle phase heat glow or impact flash clipped to the head silhouette
-      if (hit || phase >= 2) {
+      // Subtle heat glow / mutated eldritch tint / white impact flash clipped cleanly to head
+      if (hit || dewaMood === 'mad' || dewaMood === 'angry' || isMut) {
         ctx.save();
         traceHeadSilhouettePath(ctx, 0, 0, faceW * 0.37, faceH * 0.39);
         ctx.clip();
-        if (phase >= 2) {
+        if (isMut) {
+          ctx.fillStyle = 'rgba(147, 51, 234, 0.14)';
+          ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
+        }
+        if (dewaMood === 'mad' || dewaMood === 'angry') {
           ctx.fillStyle =
-            phase === 3 ? 'rgba(239, 68, 68, 0.22)' : 'rgba(249, 115, 22, 0.11)';
+            dewaMood === 'angry' ? 'rgba(239, 68, 68, 0.22)' : 'rgba(249, 115, 22, 0.11)';
           ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
         }
         if (hit) {
@@ -1627,8 +1809,25 @@ function drawSeaMonster(
         ctx.restore();
       }
 
-      // Pulsing comic anger vein on Tier 1/2 or enraged Prime
-      if (phase >= 2) {
+      // Mood-Specific Comic FX Overlay (sweatdrop on Upset, anger vein on Mad/Angry)
+      if (dewaMood === 'upset') {
+        const dropSlide = ((elapsed * 1.4) % 1) * 10;
+        const dropAlpha = 1 - Math.max(0, (dropSlide - 6) / 4);
+        ctx.save();
+        ctx.globalAlpha = dropAlpha;
+        ctx.translate(32 * s, (-28 + dropSlide) * s);
+        ctx.scale(s, s);
+        ctx.fillStyle = '#38BDF8';
+        ctx.strokeStyle = '#E0F2FE';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -7);
+        ctx.quadraticCurveTo(5.5, 1, 0, 6);
+        ctx.quadraticCurveTo(-5.5, 1, 0, -7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else if (dewaMood === 'mad' || dewaMood === 'angry') {
         const veinPulse = 1 + Math.sin(elapsed * 16 + m.phase) * 0.2;
         ctx.save();
         ctx.translate(32 * s, -36 * s);
@@ -1650,145 +1849,315 @@ function drawSeaMonster(
 
       ctx.restore();
 
-      // Prime Dewa Aegis Shield (deflects bananas/lasers briefly at low HP)
+      // Prime Dewa Aegis Shield
       if (shielded) {
         const shieldPulse = 1 + Math.sin(elapsed * 22) * 0.04;
         ctx.save();
         ctx.scale(shieldPulse, shieldPulse);
-        ctx.strokeStyle = '#38BDF8';
+        ctx.strokeStyle = isMut ? '#E879F9' : '#38BDF8';
         ctx.lineWidth = 4 * s;
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+        ctx.fillStyle = isMut ? 'rgba(232, 121, 249, 0.20)' : 'rgba(56, 189, 248, 0.18)';
         ctx.beginPath();
-        ctx.arc(0, -4 * s, 72 * s, 0, Math.PI * 2);
+        ctx.arc(0, -4 * s, 74 * s, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
         ctx.lineWidth = 1.8;
         ctx.setLineDash([10, 8]);
         ctx.beginPath();
-        ctx.arc(0, -4 * s, 78 * s, elapsed * 3, elapsed * 3 + Math.PI * 2);
+        ctx.arc(0, -4 * s, 80 * s, elapsed * 3, elapsed * 3 + Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.restore();
       }
 
-      // Individual overhead HP bar on split clones (Tier 1 & Tier 2) so each clone's health is clear
+      // Individual overhead HP bar on split clones (Tier 1 & Tier 2)
       if (tier >= 1) {
-        const bw = tier === 1 ? 66 : 52;
+        const bw = (tier === 1 ? 66 : 52) * (isMut ? 1.15 : 1);
         const barY = -faceH / 2 - 14;
         ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
         ctx.beginPath();
         ctx.roundRect(-bw / 2 - 1, barY - 1, bw + 2, 7, 3);
         ctx.fill();
-        ctx.fillStyle = tier === 2 ? '#FB7185' : '#F97316';
+        ctx.fillStyle = isMut ? '#E879F9' : tier === 2 ? '#FB7185' : '#F97316';
         ctx.beginPath();
         ctx.roundRect(-bw / 2, barY, Math.max(3, bw * Math.max(0, ratio)), 5, 2.5);
         ctx.fill();
       }
-    } else {
+    } else if (isGraffi) {
       // ================================================================
-      // BOSS GIL (Wave 5) — Centered face-only cutout with thick white edge
-      // Replaces the octopus head directly (NO octopus dome, NO circle border)
+      // STAGE 10 GRAFFI STAR & STAGE 40 MUTATED GRAFFI STAR
+      // Animated Starfish + Pop-Out Animated Human Hands Firing Iris Eye Art!
+      // Unified 4-expression animation: smile -> upset on hit -> mad -> angry
       // ================================================================
-      const baseMood = getBaseBossMood(m.hp, m.maxHp);
-      const activeMood = resolveBossMood(m);
-      const meta = BOSS_MOOD_META[activeMood];
-      const tremble = meta.tremble + (squash > 0.1 ? 2.2 * squash : 0);
-      const jitterX = tremble > 0 ? Math.sin(elapsed * 58) * tremble : 0;
-      const jitterY = tremble > 0 ? Math.cos(elapsed * 47) * tremble * 0.7 : 0;
+      const s = m.bossScale ?? (isMut ? 1.28 : 1.0);
+      const graffiMood = resolveBossMood(m);
+      const charging = (m.starChargeTimer ?? 0) > 0;
+      const spinAngle = m.starSpinAngle ?? -Math.PI / 2;
+      const pulse = 1 + Math.sin(elapsed * (graffiMood === 'angry' || isMut ? 9.5 : 5.4)) * 0.045;
+      const tremble =
+        ((graffiMood === 'angry'
+          ? 2.3
+          : graffiMood === 'mad'
+          ? 1.15
+          : graffiMood === 'upset'
+          ? 0.45
+          : 0.1) +
+          (charging ? 1.3 : 0) +
+          squash * 2.2) *
+        s;
+      const jitterX = Math.sin(elapsed * 60 + m.phase) * tremble;
+      const jitterY = Math.cos(elapsed * 49 + m.phase) * tremble * 0.7;
 
-      // Fiery rage aura when Mad or Angry
-      if (activeMood === 'mad' || activeMood === 'angry') {
-        const auraPulse = 1 + Math.sin(elapsed * (activeMood === 'angry' ? 14 : 8)) * 0.08;
-        const auraGrad = ctx.createRadialGradient(0, 0, 32, 0, 0, 84 * auraPulse);
-        auraGrad.addColorStop(
-          0,
-          activeMood === 'angry' ? 'rgba(239, 68, 68, 0.55)' : 'rgba(249, 115, 22, 0.35)'
-        );
-        auraGrad.addColorStop(1, 'rgba(239, 68, 68, 0)');
-        ctx.fillStyle = auraGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, 84 * auraPulse, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // 6 Animated Sweeping Octopus Tentacles emerging directly behind Boss Gil's face
-      ctx.lineCap = 'round';
-      for (let i = -3; i <= 3; i++) {
-        if (i === 0) continue;
-        const sx = i * 17;
-        const waveOffset = Math.sin(elapsed * meta.swaySpeed + i * 1.1) * 15;
-        ctx.strokeStyle = 'rgba(2, 6, 23, 0.45)';
-        ctx.lineWidth = 11.5;
-        ctx.beginPath();
-        ctx.moveTo(sx, 18);
-        ctx.quadraticCurveTo(sx + waveOffset, 46, sx * 1.24 - waveOffset * 0.6, 66);
-        ctx.stroke();
-
-        ctx.strokeStyle = hit ? '#FFFFFF' : meta.tentacle;
-        ctx.lineWidth = 8.5;
-        ctx.beginPath();
-        ctx.moveTo(sx, 18);
-        ctx.quadraticCurveTo(sx + waveOffset, 46, sx * 1.24 - waveOffset * 0.6, 66);
-        ctx.stroke();
-      }
-
-      // Side Octopus Crest Fins behind head
-      ctx.fillStyle = hit ? '#FFFFFF' : meta.tentacle;
+      // Aura behind starfish body (eldritch bio-magenta on Stage 40 Mutated!)
+      const auraRadius = (charging ? 118 : isMut ? 116 : 104) * s * pulse;
+      const auraGrad = ctx.createRadialGradient(0, 0, 34 * s, 0, 0, auraRadius);
+      auraGrad.addColorStop(
+        0,
+        charging
+          ? 'rgba(253, 224, 71, 0.56)'
+          : isMut
+          ? 'rgba(217, 70, 239, 0.56)'
+          : graffiMood === 'angry'
+          ? 'rgba(244, 63, 94, 0.52)'
+          : 'rgba(251, 113, 133, 0.42)'
+      );
+      auraGrad.addColorStop(0.68, isMut ? 'rgba(136, 19, 55, 0.25)' : 'rgba(251, 191, 36, 0.06)');
+      auraGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = auraGrad;
       ctx.beginPath();
-      ctx.moveTo(-36, -12);
-      ctx.lineTo(-74, -26 + wiggle * 6);
-      ctx.lineTo(-48, 12);
-      ctx.closePath();
-      ctx.moveTo(36, -12);
-      ctx.lineTo(74, -26 - wiggle * 6);
-      ctx.lineTo(48, 12);
-      ctx.closePath();
+      ctx.arc(0, 0, auraRadius, 0, Math.PI * 2);
       ctx.fill();
 
-      // Centered Face-Only Cutout replacing the octopus head (thick white outline, NO circle border)
-      const faceW = 102;
-      const faceH = 120;
-      const chuckleBob = baseMood === 'smile' && squash <= 0.05 ? Math.sin(elapsed * 7) * 1.5 : 0;
+      // Animated 5-Point Starfish Body (plus jagged secondary mutated limbs & eldritch eyes on Stage 40!)
+      const outerR = 96 * s * pulse;
+      const innerR = 44 * s * pulse;
+      ctx.save();
+      ctx.rotate(spinAngle);
+
+      // Eldritch Mutated Jagged Secondary Bio-Spurs jutting between the 5 main arms
+      if (isMut) {
+        ctx.fillStyle = hit ? '#FFFFFF' : '#4A044E';
+        ctx.strokeStyle = hit ? '#FDE047' : '#34D399';
+        ctx.lineWidth = 2.4;
+        for (let k = 0; k < 5; k++) {
+          const midA = ((k + 0.5) * Math.PI * 2) / 5;
+          const spurWig = Math.sin(elapsed * 9 + k * 1.9) * 8 * s;
+          const tipX = Math.cos(midA) * (outerR * 0.94 + spurWig);
+          const tipY = Math.sin(midA) * (outerR * 0.94 + spurWig);
+          const b1X = Math.cos(midA - 0.16) * (innerR * 0.85);
+          const b1Y = Math.sin(midA - 0.16) * (innerR * 0.85);
+          const b2X = Math.cos(midA + 0.16) * (innerR * 0.85);
+          const b2Y = Math.sin(midA + 0.16) * (innerR * 0.85);
+          ctx.beginPath();
+          ctx.moveTo(b1X, b1Y);
+          ctx.lineTo(tipX, tipY);
+          ctx.lineTo(b2X, b2Y);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      const traceStarfishPath = (oR: number, iR: number) => {
+        ctx.beginPath();
+        const points = 5;
+        for (let k = 0; k < points; k++) {
+          const tipA = (k * Math.PI * 2) / points;
+          const prevValleyA = tipA - Math.PI / points;
+          const nextValleyA = tipA + Math.PI / points;
+          const armWiggle =
+            Math.sin(elapsed * (graffiMood === 'angry' || isMut ? 8.8 : 5.2) + k * 1.4) * 5.5 * s;
+          const tipX = Math.cos(tipA) * (oR + armWiggle);
+          const tipY = Math.sin(tipA) * (oR + armWiggle);
+          const v1X = Math.cos(prevValleyA) * iR;
+          const v1Y = Math.sin(prevValleyA) * iR;
+          const v2X = Math.cos(nextValleyA) * iR;
+          const v2Y = Math.sin(nextValleyA) * iR;
+          const c1X = Math.cos(tipA - 0.24) * (oR * 0.72);
+          const c1Y = Math.sin(tipA - 0.24) * (oR * 0.72);
+          const c2X = Math.cos(tipA + 0.24) * (oR * 0.72);
+          const c2Y = Math.sin(tipA + 0.24) * (oR * 0.72);
+
+          if (k === 0) {
+            ctx.moveTo(v1X, v1Y);
+          }
+          ctx.quadraticCurveTo(c1X, c1Y, tipX, tipY);
+          ctx.quadraticCurveTo(c2X, c2Y, v2X, v2Y);
+        }
+        ctx.closePath();
+      };
+
+      // Shadow under starfish arms
+      ctx.save();
+      ctx.translate(0, 5 * s);
+      traceStarfishPath(outerR, innerR);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
+      ctx.fill();
+      ctx.restore();
+
+      // Main starfish fill
+      traceStarfishPath(outerR, innerR);
+      if (hit) {
+        ctx.fillStyle = '#FFFFFF';
+      } else {
+        const starGrad = ctx.createRadialGradient(0, 0, 18 * s, 0, 0, outerR);
+        if (isMut) {
+          starGrad.addColorStop(0, '#F0ABFC');
+          starGrad.addColorStop(0.45, '#A21CAF');
+          starGrad.addColorStop(0.8, '#881337');
+          starGrad.addColorStop(1, '#3B0764');
+        } else if (graffiMood === 'angry') {
+          starGrad.addColorStop(0, '#FDE047');
+          starGrad.addColorStop(0.45, '#F43F5E');
+          starGrad.addColorStop(1, '#BE123C');
+        } else if (graffiMood === 'mad') {
+          starGrad.addColorStop(0, '#FCD34D');
+          starGrad.addColorStop(0.5, '#FB7185');
+          starGrad.addColorStop(1, '#E11D48');
+        } else {
+          starGrad.addColorStop(0, '#FDE68A');
+          starGrad.addColorStop(0.48, '#FB7185');
+          starGrad.addColorStop(1, '#F43F5E');
+        }
+        ctx.fillStyle = starGrad;
+      }
+      ctx.fill();
+      ctx.lineWidth = 3.2 * Math.min(1.25, s);
+      ctx.strokeStyle = hit ? '#FEF08A' : charging ? '#FEF08A' : isMut ? '#E879F9' : '#9F1239';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Arm ridges, glowing eldritch eyes (Mutated), & arm-tip charge glints
+      if (!hit) {
+        for (let k = 0; k < 5; k++) {
+          const tipA = (k * Math.PI * 2) / 5;
+          const armWiggle =
+            Math.sin(elapsed * (graffiMood === 'angry' || isMut ? 8.8 : 5.2) + k * 1.4) * 5.5 * s;
+
+          if (isMut) {
+            const eyeDist = (outerR + armWiggle) * 0.66;
+            drawEldritchEye(
+              ctx,
+              Math.cos(tipA) * eyeDist,
+              Math.sin(tipA) * eyeDist,
+              7.2 * s,
+              elapsed,
+              k * 1.7,
+              k % 2 === 0 ? '#FDE047' : '#34D399',
+              'rgba(232, 121, 249, 0.55)'
+            );
+          } else {
+            for (let d = 0.56; d <= 0.84; d += 0.14) {
+              const dist = (outerR + armWiggle) * d;
+              ctx.fillStyle = charging ? '#FEF9C3' : 'rgba(254, 240, 138, 0.88)';
+              ctx.beginPath();
+              ctx.arc(
+                Math.cos(tipA) * dist,
+                Math.sin(tipA) * dist,
+                (d > 0.78 ? 2.8 : 3.6) * s,
+                0,
+                Math.PI * 2
+              );
+              ctx.fill();
+            }
+          }
+
+          if (charging) {
+            const tipDist = outerR + armWiggle - 4 * s;
+            const gx = Math.cos(tipA) * tipDist;
+            const gy = Math.sin(tipA) * tipDist;
+            ctx.save();
+            ctx.translate(gx, gy);
+            ctx.fillStyle = '#FEF08A';
+            ctx.beginPath();
+            ctx.arc(0, 0, (7 + Math.sin(elapsed * 32) * 2) * s, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(0, 0, 3.5 * s, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+      }
+      ctx.restore();
+
+      // FULL MUSCULAR WHITE-OUTLINED HUMAN ARMS CHARGING & THROWING BIG IRIS EYE ART!
+      if ((m.handProgress ?? 0) > 0.01) {
+        const chargeDur = isMut ? 0.62 : 0.72;
+        const chargeRatio =
+          m.handState === 'charging'
+            ? Math.max(0, Math.min(1, 1 - (m.handTimer ?? 0) / chargeDur))
+            : m.handState === 'firing'
+            ? 1
+            : 0;
+        drawGraffiHumanHands(ctx, {
+          bossScale: s,
+          isMutated: isMut,
+          handProgress: m.handProgress ?? 0,
+          handState: m.handState ?? 'hidden',
+          chargeRatio,
+          fireRecoil: m.handRecoil ?? 0,
+          leftThrowAnim: m.leftThrowAnim ?? 0,
+          rightThrowAnim: m.rightThrowAnim ?? 0,
+          elapsed,
+          previewPaletteIdx: Math.floor(elapsed * 5 + (m.handVolleyIndex ?? 0) * 2) % IRIS_EYE_PALETTES.length,
+          irisStamps,
+        });
+      }
+
+      // Centered Face-Only Cutout Sticker in the center of the starfish (smiling -> upset -> mad -> angry)
+      const faceW = 100 * s;
+      const faceH = 118 * s;
+      const chuckleBob = graffiMood === 'smile' && squash <= 0.05 ? Math.sin(elapsed * 7) * 1.5 : 0;
       const scaleX = 1 + squash * 0.13;
       const scaleY = 1 - squash * 0.11;
 
       ctx.save();
-      ctx.translate(jitterX, jitterY - 4 + chuckleBob);
+      ctx.translate(jitterX, jitterY - 2 * s + chuckleBob);
       ctx.rotate(tilt);
       ctx.scale(scaleX, scaleY);
 
-      const sprite = bossSprites[activeMood] ?? bossSprites.fallback;
-      if (sprite) {
-        ctx.drawImage(sprite, -faceW / 2, -faceH / 2, faceW, faceH);
+      const graffiSticker =
+        graffiMood === 'angry'
+          ? bossSprites.graffiAngry ?? bossSprites.graffiMad ?? bossSprites.graffiSmile
+          : graffiMood === 'mad'
+          ? bossSprites.graffiMad ?? bossSprites.graffiUpset ?? bossSprites.graffiSmile
+          : graffiMood === 'upset'
+          ? bossSprites.graffiUpset ?? bossSprites.graffiMad ?? bossSprites.graffiSmile
+          : bossSprites.graffiSmile ?? bossSprites.graffiUpset;
+      if (graffiSticker) {
+        ctx.drawImage(graffiSticker, -faceW / 2, -faceH / 2, faceW, faceH);
       }
 
-      // Subtle heated flush or white impact flash clipped cleanly to the face silhouette
-      if (hit || activeMood === 'mad' || activeMood === 'angry') {
+      if (hit || graffiMood === 'mad' || graffiMood === 'angry' || isMut) {
         ctx.save();
         traceHeadSilhouettePath(ctx, 0, 0, faceW * 0.37, faceH * 0.39);
         ctx.clip();
-        if (activeMood === 'mad' || activeMood === 'angry') {
+        if (isMut) {
+          ctx.fillStyle = 'rgba(192, 38, 211, 0.13)';
+          ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
+        }
+        if (graffiMood === 'mad' || graffiMood === 'angry') {
           ctx.fillStyle =
-            activeMood === 'angry'
-              ? 'rgba(239, 68, 68, 0.20)'
-              : 'rgba(249, 115, 22, 0.11)';
+            graffiMood === 'angry' ? 'rgba(244, 63, 94, 0.19)' : 'rgba(249, 115, 22, 0.10)';
           ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
         }
         if (hit) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
           ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
         }
         ctx.restore();
       }
 
-      // Mood-Specific Comic FX Overlay
-      if (activeMood === 'upset') {
+      if (graffiMood === 'upset') {
         const dropSlide = ((elapsed * 1.4) % 1) * 10;
         const dropAlpha = 1 - Math.max(0, (dropSlide - 6) / 4);
         ctx.save();
         ctx.globalAlpha = dropAlpha;
-        ctx.translate(31, -28 + dropSlide);
+        ctx.translate(31 * s, (-28 + dropSlide) * s);
+        ctx.scale(s, s);
         ctx.fillStyle = '#38BDF8';
         ctx.strokeStyle = '#E0F2FE';
         ctx.lineWidth = 1.2;
@@ -1799,12 +2168,12 @@ function drawSeaMonster(
         ctx.fill();
         ctx.stroke();
         ctx.restore();
-      } else if (activeMood === 'mad' || activeMood === 'angry') {
-        const veinPulse = 1 + Math.sin(elapsed * 14) * 0.18;
+      } else if (graffiMood === 'mad' || graffiMood === 'angry') {
+        const veinPulse = 1 + Math.sin(elapsed * 15) * 0.18;
         ctx.save();
-        ctx.translate(29, -31);
-        ctx.scale(veinPulse, veinPulse);
-        ctx.strokeStyle = '#EF4444';
+        ctx.translate(30 * s, -32 * s);
+        ctx.scale(veinPulse * s, veinPulse * s);
+        ctx.strokeStyle = graffiMood === 'angry' ? '#EF4444' : '#F97316';
         ctx.lineWidth = 2.6;
         ctx.lineCap = 'round';
         for (let q = 0; q < 4; q++) {
@@ -1820,6 +2189,227 @@ function drawSeaMonster(
       }
 
       ctx.restore();
+    } else {
+      // ================================================================
+      // STAGE 20 BOSS GIL & STAGE 50 MUTATED BOSS GIL (Octopus / Eldritch Bio-Octopus)
+      // Unified 4-expression animation: smile -> upset on hit -> mad -> angry
+      // ================================================================
+      const s = m.bossScale ?? (isMut ? 1.28 : 1.0);
+      const baseMood = getBaseBossMood(m.hp, m.maxHp);
+      const activeMood = resolveBossMood(m);
+      const meta = BOSS_MOOD_META[activeMood];
+      const tremble = (meta.tremble + (squash > 0.1 ? 2.2 * squash : 0)) * s;
+      const jitterX = tremble > 0 ? Math.sin(elapsed * 58) * tremble : 0;
+      const jitterY = tremble > 0 ? Math.cos(elapsed * 47) * tremble * 0.7 : 0;
+
+      // Fiery rage aura or eerie eldritch mutation aura
+      if (isMut || activeMood === 'mad' || activeMood === 'angry') {
+        const auraPulse = 1 + Math.sin(elapsed * (activeMood === 'angry' || isMut ? 14 : 8)) * 0.09;
+        const auraR = (isMut ? 108 : 84) * s * auraPulse;
+        const auraGrad = ctx.createRadialGradient(0, 0, 32 * s, 0, 0, auraR);
+        auraGrad.addColorStop(
+          0,
+          isMut
+            ? 'rgba(192, 38, 211, 0.56)'
+            : activeMood === 'angry'
+            ? 'rgba(239, 68, 68, 0.55)'
+            : 'rgba(249, 115, 22, 0.35)'
+        );
+        auraGrad.addColorStop(0.68, isMut ? 'rgba(16, 185, 129, 0.18)' : 'rgba(239, 68, 68, 0.05)');
+        auraGrad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+        ctx.fillStyle = auraGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Animated Sweeping Octopus Tentacles (6 standard -> 10 jagged barbed tentacles when Mutated!)
+      ctx.lineCap = 'round';
+      const tentacleCountHalf = isMut ? 5 : 3;
+      const tentacleColor = hit ? '#FFFFFF' : isMut ? '#9333EA' : meta.tentacle;
+      for (let i = -tentacleCountHalf; i <= tentacleCountHalf; i++) {
+        if (i === 0) continue;
+        const sx = i * (isMut ? 13 : 17) * s;
+        const waveOffset = Math.sin(elapsed * meta.swaySpeed * (isMut ? 1.15 : 1) + i * 1.1) * 16 * s;
+        const endX = sx * 1.28 - waveOffset * 0.65;
+        const endY = (isMut ? 76 : 66) * s + Math.abs(i) * (isMut ? 3.5 : 0) * s;
+        const ctrlX = sx + waveOffset;
+        const ctrlY = 48 * s;
+
+        ctx.strokeStyle = isMut ? 'rgba(12, 2, 24, 0.8)' : 'rgba(2, 6, 23, 0.45)';
+        ctx.lineWidth = (isMut ? 12 : 11.5) * s;
+        ctx.beginPath();
+        ctx.moveTo(sx, 18 * s);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+        ctx.stroke();
+
+        ctx.strokeStyle = tentacleColor;
+        ctx.lineWidth = 8.5 * s;
+        ctx.beginPath();
+        ctx.moveTo(sx, 18 * s);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+        ctx.stroke();
+
+        // Jagged bone spikes & glowing eldritch eyes on Mutated Boss Gil's tentacles!
+        if (isMut && !hit) {
+          const midX = 0.25 * sx + 0.5 * ctrlX + 0.25 * endX;
+          const midY = 0.25 * (18 * s) + 0.5 * ctrlY + 0.25 * endY;
+          if (Math.abs(i) % 2 === 1) {
+            const side = Math.sign(i);
+            ctx.fillStyle = '#34D399';
+            ctx.beginPath();
+            ctx.moveTo(midX, midY - 3 * s);
+            ctx.lineTo(midX + side * 12 * s, midY - 6 * s);
+            ctx.lineTo(midX + side * 2 * s, midY + 4 * s);
+            ctx.closePath();
+            ctx.fill();
+            drawEldritchEye(ctx, midX, midY, 4.6 * s, elapsed, i * 1.6, '#FDE047', 'rgba(232, 121, 249, 0.5)');
+          }
+        }
+      }
+
+      // Side Octopus Crest Fins behind head (jagged horned eldritch crests when Mutated!)
+      ctx.fillStyle = tentacleColor;
+      ctx.strokeStyle = isMut ? '#34D399' : 'rgba(2, 6, 23, 0.4)';
+      ctx.lineWidth = isMut ? 2.2 : 1.2;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(side * 36 * s, -12 * s);
+        if (isMut) {
+          ctx.lineTo(side * 72 * s, (-52 + wiggle * 6) * s);
+          ctx.lineTo(side * 66 * s, (-24 + wiggle * 5) * s);
+          ctx.lineTo(side * 98 * s, (-18 + wiggle * 8) * s);
+          ctx.lineTo(side * 72 * s, (4 + wiggle * 5) * s);
+          ctx.lineTo(side * 48 * s, 14 * s);
+        } else {
+          ctx.lineTo(side * 74 * s, (-26 + side * wiggle * 6) * s);
+          ctx.lineTo(side * 48 * s, 12 * s);
+        }
+        ctx.closePath();
+        ctx.fill();
+        if (isMut) {
+          ctx.stroke();
+          if (!hit) {
+            drawEldritchEye(ctx, side * 64 * s, -14 * s, 5.8 * s, elapsed, side * 2.1, '#34D399', 'rgba(52, 211, 153, 0.5)');
+          }
+        }
+      }
+
+      // Centered Face-Only Cutout replacing the octopus head
+      const feastState = m.gilFeastState ?? 'idle';
+      const isFeasting = feastState !== 'idle';
+      const isEatingBananas = feastState === 'eating';
+      const chompPhase = m.gilChompPhase ?? 0;
+
+      // During catching/emerging/retracting, draw muscular arms behind head cutout so shoulders blend cleanly
+      if (isFeasting && !isEatingBananas) {
+        drawGilFeastArms(ctx, {
+          bossScale: s,
+          isMutated: isMut,
+          feastState,
+          feastProgress: m.gilFeastProgress ?? 0,
+          chompPhase,
+          bananasCaught: m.gilBananasCaught ?? 0,
+          elapsed,
+        });
+      }
+
+      // While eating bananas, force Boss Gil's hilarious UPSET expression with funny chewing squash!
+      const displayedMood: BossMood = isEatingBananas ? 'upset' : activeMood;
+      const chompSquash = isEatingBananas ? Math.sin(chompPhase * 11) * 0.13 : 0;
+      const chompTilt = isEatingBananas ? Math.sin(chompPhase * 5.5) * 0.11 : 0;
+      const faceW = 102 * s;
+      const faceH = 120 * s;
+      const chuckleBob =
+        !isFeasting && baseMood === 'smile' && squash <= 0.05 ? Math.sin(elapsed * 7) * 1.5 : 0;
+      const scaleX = 1 + squash * 0.13 + chompSquash;
+      const scaleY = 1 - squash * 0.11 - chompSquash * 0.85;
+
+      ctx.save();
+      ctx.translate(jitterX, jitterY - 4 * s + chuckleBob);
+      ctx.rotate(tilt + chompTilt);
+      ctx.scale(scaleX, scaleY);
+
+      const sprite = bossSprites[displayedMood] ?? bossSprites.fallback;
+      if (sprite) {
+        ctx.drawImage(sprite, -faceW / 2, -faceH / 2, faceW, faceH);
+      }
+
+      if (hit || displayedMood === 'mad' || displayedMood === 'angry' || isMut) {
+        ctx.save();
+        traceHeadSilhouettePath(ctx, 0, 0, faceW * 0.37, faceH * 0.39);
+        ctx.clip();
+        if (isMut) {
+          ctx.fillStyle = 'rgba(147, 51, 234, 0.14)';
+          ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
+        }
+        if (displayedMood === 'mad' || displayedMood === 'angry') {
+          ctx.fillStyle =
+            displayedMood === 'angry' ? 'rgba(239, 68, 68, 0.20)' : 'rgba(249, 115, 22, 0.11)';
+          ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
+        }
+        if (hit) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+          ctx.fillRect(-faceW / 2, -faceH / 2, faceW, faceH);
+        }
+        ctx.restore();
+      }
+
+      if (displayedMood === 'upset') {
+        const dropSlide = ((elapsed * 1.4) % 1) * 10;
+        const dropAlpha = 1 - Math.max(0, (dropSlide - 6) / 4);
+        ctx.save();
+        ctx.globalAlpha = dropAlpha;
+        ctx.translate(31 * s, (-28 + dropSlide) * s);
+        ctx.scale(s, s);
+        ctx.fillStyle = '#38BDF8';
+        ctx.strokeStyle = '#E0F2FE';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -7);
+        ctx.quadraticCurveTo(5.5, 1, 0, 6);
+        ctx.quadraticCurveTo(-5.5, 1, 0, -7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else if (displayedMood === 'mad' || displayedMood === 'angry') {
+        const veinPulse = 1 + Math.sin(elapsed * 14) * 0.18;
+        ctx.save();
+        ctx.translate(29 * s, -31 * s);
+        ctx.scale(veinPulse * s, veinPulse * s);
+        ctx.strokeStyle = '#EF4444';
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        for (let q = 0; q < 4; q++) {
+          ctx.save();
+          ctx.rotate((q * Math.PI) / 2 + Math.PI / 4);
+          ctx.beginPath();
+          ctx.moveTo(2.5, -8.5);
+          ctx.quadraticCurveTo(3.2, -3.2, 8.5, -2.5);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      if (isEatingBananas) {
+        drawGilChewingOverlay(ctx, s, chompPhase, elapsed);
+      }
+
+      ctx.restore();
+
+      // During eating, draw muscular arms IN FRONT so his fists visually stuff peeled bananas into his mouth!
+      if (isEatingBananas) {
+        drawGilFeastArms(ctx, {
+          bossScale: s,
+          isMutated: isMut,
+          feastState,
+          feastProgress: m.gilFeastProgress ?? 1,
+          chompPhase,
+          bananasCaught: m.gilBananasCaught ?? 0,
+          elapsed,
+        });
+      }
     }
   }
 
@@ -1828,14 +2418,134 @@ function drawSeaMonster(
     const ratio = Math.max(0, m.hp / m.maxHp);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
     ctx.fillRect(-bw / 2, -m.radius - 11, bw, 4);
-    ctx.fillStyle = '#FACC15';
+    ctx.fillStyle = m.mutatedTint ? '#E879F9' : '#FACC15';
     ctx.fillRect(-bw / 2, -m.radius - 11, bw * ratio, 4);
   }
 
   ctx.restore();
 }
 
-function drawInkHazard(ctx: CanvasRenderingContext2D, h: InkHazard): void {
+function drawInkHazard(
+  ctx: CanvasRenderingContext2D,
+  h: InkHazard,
+  irisStamps: HTMLCanvasElement[]
+): void {
+  if (h.variant === 'enemy_banana') {
+    drawEnemyBananaHazard(
+      ctx,
+      h.x,
+      h.y,
+      h.vx,
+      h.vy,
+      h.radius,
+      h.angle ?? h.pulse * 14,
+      h.pulse
+    );
+    return;
+  }
+
+  if (h.variant === 'iris') {
+    drawIrisEyeProjectile(
+      ctx,
+      h.x,
+      h.y,
+      h.vx,
+      h.vy,
+      h.radius,
+      h.pulse,
+      h.angle ?? h.pulse * 2.5,
+      h.irisPaletteIndex ?? 0,
+      irisStamps
+    );
+    return;
+  }
+
+  if (h.variant === 'star') {
+    // Spinning 5-point golden-coral shooting star with luminous comet tail!
+    const speed = Math.hypot(h.vx, h.vy) || 1;
+    const ux = h.vx / speed;
+    const uy = h.vy / speed;
+    const tailLen = 28;
+
+    ctx.save();
+    const tailGrad = ctx.createLinearGradient(
+      h.x,
+      h.y,
+      h.x - ux * tailLen,
+      h.y - uy * tailLen
+    );
+    tailGrad.addColorStop(0, 'rgba(253, 224, 71, 0.85)');
+    tailGrad.addColorStop(0.55, 'rgba(251, 113, 133, 0.45)');
+    tailGrad.addColorStop(1, 'rgba(251, 113, 133, 0)');
+    ctx.strokeStyle = tailGrad;
+    ctx.lineWidth = 6.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(h.x, h.y);
+    ctx.lineTo(h.x - ux * tailLen, h.y - uy * tailLen);
+    ctx.stroke();
+
+    const pulse = 1 + Math.sin(h.pulse * 12) * 0.1;
+    ctx.translate(h.x, h.y);
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.34)';
+    ctx.beginPath();
+    ctx.arc(0, 0, (h.radius + 5) * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.rotate(h.angle ?? h.pulse * 7);
+    ctx.scale(pulse, pulse);
+    const outerR = h.radius + 2.5;
+    const innerR = outerR * 0.44;
+    ctx.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const r = k % 2 === 0 ? outerR : innerR;
+      const a = (k * Math.PI) / 5 - Math.PI / 2;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#FDE047';
+    ctx.fill();
+    ctx.lineWidth = 1.9;
+    ctx.strokeStyle = '#F43F5E';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+    return;
+  }
+
+  if (h.variant === 'spit') {
+    const pulse = 1 + Math.sin(h.pulse * 12) * 0.12;
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.36)';
+    ctx.beginPath();
+    ctx.arc(0, 0, h.radius + 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#065F46';
+    ctx.strokeStyle = '#34D399';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, h.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#D1FAE5';
+    ctx.beginPath();
+    ctx.arc(-2, -2, 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
   const pulse = 1 + Math.sin(h.pulse * 10) * 0.12;
   const isKraken = h.variant === 'kraken';
   ctx.save();
@@ -1898,7 +2608,9 @@ function drawBossBar(ctx: CanvasRenderingContext2D, bosses: SeaMonster[], arenaW
   if (bosses.length === 0) return;
   const primary = bosses[0];
   const isDewa = primary.bossId === 'dewa';
-  const barW = Math.min(isDewa ? 450 : 390, arenaW - 64);
+  const isGraffi = primary.bossId === 'graffi';
+  const isMut = Boolean(primary.isMutated);
+  const barW = Math.min(isMut ? 480 : isDewa ? 450 : isGraffi ? 420 : 390, arenaW - 64);
   const barH = 10;
   const bx = (arenaW - barW) / 2;
   const by = 22;
@@ -1907,54 +2619,90 @@ function drawBossBar(ctx: CanvasRenderingContext2D, bosses: SeaMonster[], arenaW
   const totalMaxHp = bosses.reduce((sum, b) => sum + b.maxHp, 0);
   const ratio = totalMaxHp > 0 ? Math.max(0, totalHp / totalMaxHp) : 0;
 
-  let title = 'BOSS GIL';
-  let subLabel = '';
-  let subColor = '#FDE047';
-  let strokeColor = '#FACC15';
-  let gradStart = '#A855F7';
-  let gradEnd = '#FACC15';
+  const primaryMood = resolveBossMood(primary);
+  const moodMeta = BOSS_MOOD_META[primaryMood];
+
+  let title = isMut ? 'MUTATED BOSS GIL' : 'BOSS GIL';
+  let subLabel = moodMeta.label;
+  let subColor = moodMeta.labelColor;
+  let strokeColor = isMut ? '#E879F9' : moodMeta.rimColor;
+  let gradStart = isMut ? '#A21CAF' : moodMeta.tentacle;
+  let gradEnd = isMut ? '#34D399' : moodMeta.rimColor;
 
   if (isDewa) {
     const anyShielded = bosses.some((b) => (b.shieldActiveTimer ?? 0) > 0);
+    const anySpecial = bosses.some((b) => (b.specialChargeTimer ?? 0) > 0);
+    const anyCounter = bosses.some((b) => (b.dewaCatchState ?? 'idle') !== 'idle');
     const maxTier = Math.max(...bosses.map((b) => b.splitTier ?? 0));
-    title = 'BOSS DEWA · KRAKEN';
-    subLabel = anyShielded
+    title = isMut ? 'MUTATED BOSS DEWA' : 'BOSS DEWA · KRAKEN';
+    subLabel = anyCounter
+      ? 'BANANA COUNTER!'
+      : anySpecial
+      ? 'MAELSTROM!'
+      : anyShielded
       ? 'SHIELDED'
       : maxTier === 0
-      ? 'PRIME'
+      ? moodMeta.label
       : maxTier === 1
-      ? `SPLIT ×${bosses.length}`
+      ? `SPLIT ×${bosses.length} · ${moodMeta.label}`
       : `SWARM ×${bosses.length}`;
-    subColor = anyShielded
+    subColor = anyCounter
+      ? '#FDA4AF'
+      : anySpecial
+      ? '#FDE047'
+      : anyShielded
       ? '#38BDF8'
-      : maxTier === 2
+      : moodMeta.labelColor;
+    strokeColor = anyCounter
       ? '#FB7185'
-      : maxTier === 1
-      ? '#FB923C'
-      : '#7DD3FC';
-    strokeColor = anyShielded ? '#38BDF8' : maxTier === 2 ? '#F43F5E' : maxTier === 1 ? '#F97316' : '#0EA5E9';
-    gradStart = maxTier === 2 ? '#E11D48' : maxTier === 1 ? '#EA580C' : '#0284C7';
-    gradEnd = maxTier === 2 ? '#FACC15' : '#F43F5E';
+      : anySpecial
+      ? '#FACC15'
+      : anyShielded
+      ? '#38BDF8'
+      : isMut
+      ? '#E879F9'
+      : moodMeta.rimColor;
+    gradStart = isMut ? '#7E22CE' : maxTier === 2 ? '#E11D48' : maxTier === 1 ? '#EA580C' : '#0284C7';
+    gradEnd = isMut ? '#FB7185' : maxTier === 2 ? '#FACC15' : '#F43F5E';
+  } else if (isGraffi) {
+    const chargingSpecial = (primary.specialChargeTimer ?? 0) > 0;
+    const handActive = primary.handState === 'charging' || primary.handState === 'firing';
+    title = isMut ? 'MUTATED GRAFFI STAR' : 'GRAFFI STAR';
+    subLabel = handActive
+      ? 'IRIS BARRAGE!'
+      : chargingSpecial
+      ? 'STARFALL!'
+      : moodMeta.label;
+    subColor = handActive ? '#67E8F9' : chargingSpecial ? '#FEF08A' : moodMeta.labelColor;
+    strokeColor = handActive ? '#38BDF8' : chargingSpecial ? '#FEF08A' : isMut ? '#E879F9' : moodMeta.rimColor;
+    gradStart = isMut ? '#A21CAF' : '#F43F5E';
+    gradEnd = isMut ? '#FDE047' : '#FDE047';
   } else {
-    const mood = resolveBossMood(primary);
-    const meta = BOSS_MOOD_META[mood];
-    subLabel = meta.label;
-    subColor = meta.labelColor;
-    strokeColor = meta.rimColor;
-    gradStart = meta.tentacle;
-    gradEnd = meta.rimColor;
+    const feasting = (primary.gilFeastState ?? 'idle') !== 'idle';
+    const chargingSpecial = (primary.specialChargeTimer ?? 0) > 0;
+    subLabel = feasting
+      ? 'BANANA FEAST! (+50% HP)'
+      : chargingSpecial
+      ? 'INK TSUNAMI!'
+      : moodMeta.label;
+    subColor = feasting ? '#6EE7B7' : chargingSpecial ? '#F0ABFC' : moodMeta.labelColor;
+    strokeColor = feasting ? '#34D399' : chargingSpecial ? '#E879F9' : isMut ? '#34D399' : moodMeta.rimColor;
+    if (feasting) {
+      gradStart = '#10B981';
+      gradEnd = '#FACC15';
+    }
   }
 
   ctx.save();
-  ctx.fillStyle = 'rgba(7, 23, 40, 0.88)';
+  ctx.fillStyle = 'rgba(7, 23, 40, 0.90)';
   ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = isMut ? 1.8 : 1.4;
   ctx.beginPath();
   ctx.roundRect(bx - 12, by - 12, barW + 24, 34, 6);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = '#F8FAFC';
+  ctx.fillStyle = isMut ? '#F5D0FE' : '#F8FAFC';
   ctx.font = '800 11px ui-sans-serif, system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText(title, bx, by - 1);
@@ -1989,7 +2737,8 @@ function drawBossBar(ctx: CanvasRenderingContext2D, bosses: SeaMonster[], arenaW
 function renderArena(
   ctx: CanvasRenderingContext2D,
   sim: SimState,
-  bossSprites: BossSpriteSet
+  bossSprites: BossSpriteSet,
+  irisStamps: HTMLCanvasElement[]
 ): void {
   const { arenaW: w, arenaH: h } = sim;
   ctx.save();
@@ -2001,6 +2750,57 @@ function renderArena(
 
   drawOceanOverlay(ctx, w, h, sim.elapsed);
 
+  // Subtle eldritch deep-ocean violet atmosphere wash on Mutated Stages 31..60
+  if (sim.wave > 30) {
+    const mutGrad = ctx.createRadialGradient(w / 2, h * 0.25, 40, w / 2, h * 0.5, Math.max(w, h) * 0.72);
+    mutGrad.addColorStop(0, 'rgba(126, 34, 206, 0.14)');
+    mutGrad.addColorStop(1, 'rgba(15, 2, 26, 0.24)');
+    ctx.fillStyle = mutGrad;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Boss Special Move Telegraph: highlights the tight dodgeable safe corridor before the bullet wall drops
+  for (const m of sim.monsters) {
+    if (m.kind !== 'boss' || (m.specialChargeTimer ?? 0) <= 0) continue;
+    const gapX = m.specialGapX ?? w / 2;
+    const gapW = m.specialGapWidth ?? 110;
+    const leftEdge = Math.max(0, gapX - gapW / 2);
+    const rightEdge = Math.min(w, gapX + gapW / 2);
+    const pulse = 0.55 + Math.sin(sim.elapsed * 28) * 0.3;
+    const dangerTint =
+      m.bossId === 'graffi'
+        ? `rgba(251, 191, 36, ${0.14 * pulse})`
+        : m.bossId === 'gil'
+        ? `rgba(192, 132, 252, ${0.16 * pulse})`
+        : `rgba(244, 63, 94, ${0.16 * pulse})`;
+    const lineColor =
+      m.bossId === 'graffi' ? '#FDE047' : m.bossId === 'gil' ? '#E879F9' : '#FB7185';
+
+    ctx.save();
+    ctx.fillStyle = dangerTint;
+    if (leftEdge > 0) ctx.fillRect(0, m.y + 18, leftEdge, h - (m.y + 18));
+    if (rightEdge < w) ctx.fillRect(rightEdge, m.y + 18, w - rightEdge, h - (m.y + 18));
+
+    ctx.strokeStyle = `rgba(52, 211, 153, ${0.65 * pulse})`;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 7]);
+    ctx.beginPath();
+    ctx.moveTo(leftEdge, m.y + 24);
+    ctx.lineTo(leftEdge, h - 18);
+    ctx.moveTo(rightEdge, m.y + 24);
+    ctx.lineTo(rightEdge, h - 18);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.strokeStyle = lineColor;
+    ctx.globalAlpha = 0.78 * pulse;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, m.radius + 22 + Math.sin(sim.elapsed * 32) * 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   drawLaserBeams(ctx, sim.lasers);
 
   for (const drop of sim.powerUps) {
@@ -2008,7 +2808,7 @@ function renderArena(
   }
 
   for (const hz of sim.hazards) {
-    drawInkHazard(ctx, hz);
+    drawInkHazard(ctx, hz, irisStamps);
   }
 
   for (const b of sim.bananas) {
@@ -2016,7 +2816,7 @@ function renderArena(
   }
 
   for (const m of sim.monsters) {
-    drawSeaMonster(ctx, m, sim.elapsed, bossSprites);
+    drawSeaMonster(ctx, m, sim.elapsed, bossSprites, irisStamps);
   }
 
   drawCruiseShip(ctx, sim);
@@ -2036,10 +2836,22 @@ function renderArena(
     ctx.restore();
   }
 
-  // Boss HP Bar (aggregates all active Boss Dewa clones cleanly)
+  // Boss HP Bar
   const activeBosses = sim.monsters.filter((m) => m.kind === 'boss');
   if (activeBosses.length > 0) {
     drawBossBar(ctx, activeBosses, w);
+  }
+
+  // Quiet auto-save confirmation indicator in top-right of canvas
+  if (sim.saveToastTimer > 0 && sim.status === 'PLAYING') {
+    const a = Math.min(1, sim.saveToastTimer / 0.35);
+    ctx.save();
+    ctx.globalAlpha = a * 0.9;
+    ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#6EE7B7';
+    ctx.fillText(`STAGE ${sim.wave} SAVED`, w - 16, 22);
+    ctx.restore();
   }
 
   // Brief Wave Announcement Banner (non-blocking)
@@ -2047,9 +2859,9 @@ function renderArena(
     const fade = Math.min(1, sim.waveBannerTimer / 0.35);
     ctx.save();
     ctx.globalAlpha = fade;
-    ctx.fillStyle = 'rgba(6, 20, 36, 0.72)';
+    ctx.fillStyle = sim.wave > 30 ? 'rgba(26, 8, 42, 0.78)' : 'rgba(6, 20, 36, 0.72)';
     ctx.fillRect(0, h * 0.42 - 22, w, 44);
-    ctx.fillStyle = '#FACC15';
+    ctx.fillStyle = sim.wave > 30 ? '#F0ABFC' : '#FACC15';
     ctx.font = '800 18px ui-sans-serif, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(sim.waveBannerText, w / 2, h * 0.42 + 6);
@@ -2087,11 +2899,18 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     upset: null,
     mad: null,
     angry: null,
-    dewaSerious: null,
+    graffiSmile: null,
+    graffiUpset: null,
+    graffiMad: null,
+    graffiAngry: null,
+    dewaSmile: null,
+    dewaUpset: null,
     dewaMad: null,
     dewaAngry: null,
     fallback: null,
   });
+  const irisStampsRef = useRef<HTMLCanvasElement[]>([]);
+  const [savedRun, setSavedRun] = useState<BananaSaveSnapshot | null>(null);
 
   const [hud, setHud] = useState<HudSnapshot>(() => ({
     score: 0,
@@ -2178,8 +2997,11 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       canvas.width = targetW;
       canvas.height = targetH;
     }
+    if (irisStampsRef.current.length === 0) {
+      irisStampsRef.current = createIrisEyeStamps();
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    renderArena(ctx, sim, bossSpritesRef.current);
+    renderArena(ctx, sim, bossSpritesRef.current, irisStampsRef.current);
   }, []);
 
   const awardPoints = useCallback((sim: SimState, pts: number) => {
@@ -2218,6 +3040,8 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       sim.input.right = false;
       sim.input.spaceFire = false;
       sim.input.pointerFire = false;
+      clearSavedVoyage();
+      setSavedRun(null);
     }
   }, []);
 
@@ -2241,6 +3065,13 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         return false;
       }
 
+      // Boss Gil is temporarily immune while catching & eating bananas during his one-time 20% Feast!
+      if (m.kind === 'boss' && m.bossId === 'gil' && (m.gilFeastState ?? 'idle') !== 'idle') {
+        addBurstParticles(sim, hitX, hitY, 6, ['#FACC15', '#34D399', '#FFFFFF'], 'peel', 0.85);
+        addPopup(sim, hitX, hitY - 10, 'BUSY EATING!', '#6EE7B7');
+        return false;
+      }
+
       m.hp -= dmg;
       m.hitFlash = 0.09;
       if (m.kind === 'boss') {
@@ -2249,6 +3080,31 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         m.hitTilt = Math.max(-0.22, Math.min(0.22, ((m.x - hitX) / Math.max(30, m.radius)) * 0.22));
       }
       addBurstParticles(sim, hitX, hitY, 6, ['#FACC15', '#FEF08A', '#E0F2FE'], 'peel', 0.8);
+
+      // Boss Gil One-Time 20% HP Super Power: grow muscular arms, catch & eat bananas, heal +50% max HP!
+      if (
+        m.kind === 'boss' &&
+        m.bossId === 'gil' &&
+        !m.gilFeastUsed &&
+        shouldTriggerGilBananaFeast(Math.max(1, m.hp), m.maxHp, Boolean(m.gilFeastUsed))
+      ) {
+        m.hp = Math.max(1, m.hp);
+        m.gilFeastUsed = true;
+        m.gilFeastState = 'emerging';
+        m.gilFeastProgress = 0;
+        m.gilFeastTimer = 0.36;
+        m.gilBananasCaught = 0;
+        m.gilHealRemaining = getGilFeastHealAmount(m.maxHp);
+        m.gilChompPhase = 0;
+        m.gilPeelTimer = 0;
+        m.specialChargeTimer = 0;
+        m.specialSecondWaveTimer = 0;
+        sim.shakeTime = 0.2;
+        addSplashRing(sim, m.x, m.y, '#34D399', 64);
+        addSplashRing(sim, m.x, m.y, '#FACC15', 42);
+        addPopup(sim, m.x, m.y - m.radius - 16, 'HUNGRY!! BANANA FEAST!', '#6EE7B7');
+        return false;
+      }
 
       if (m.hp > 0) {
         return false;
@@ -2259,6 +3115,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       awardPoints(sim, m.points);
 
       if (m.kind === 'boss') {
+        const isMut = Boolean(m.isMutated);
         if (m.bossId === 'dewa') {
           const tier: DewaSplitTier = m.splitTier ?? 0;
           const children = getDewaSplitChildren({
@@ -2267,23 +3124,26 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             splitTier: tier,
             arenaW: sim.arenaW,
             arenaH: sim.arenaH,
+            isMutated: isMut,
           });
 
           if (children.length > 0) {
-            // Boss Dewa splits into 2 smaller Krakens! (75 -> 2x40 -> 4x22)
-            sim.shakeTime = 0.22;
+            // Boss Dewa splits into 2 smaller Krakens!
+            sim.shakeTime = 0.24;
             addBurstParticles(
               sim,
               m.x,
               m.y,
               28,
-              ['#38BDF8', '#FB7185', '#FACC15', '#FFFFFF'],
+              isMut
+                ? ['#E879F9', '#FB7185', '#34D399', '#FFFFFF']
+                : ['#38BDF8', '#FB7185', '#FACC15', '#FFFFFF'],
               'peel',
-              1.35
+              1.38
             );
-            addSplashRing(sim, m.x, m.y, '#38BDF8', 46);
-            addSplashRing(sim, m.x, m.y, '#FACC15', 28);
-            addPopup(sim, m.x, m.y - 18, `KRAKEN SPLIT! ×2`, '#FDE047');
+            addSplashRing(sim, m.x, m.y, isMut ? '#E879F9' : '#38BDF8', 48);
+            addSplashRing(sim, m.x, m.y, '#FACC15', 30);
+            addPopup(sim, m.x, m.y - 18, isMut ? 'MUTATED SPLIT! ×2' : 'KRAKEN SPLIT! ×2', '#FDE047');
             addPopup(sim, m.x, m.y + 8, `+${m.points}`, '#7DD3FC');
 
             for (const childSpec of children) {
@@ -2293,13 +3153,15 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             return true;
           }
 
-          // Tier 2 mini Dewa defeated! Victory only when ALL Boss Dewa clones are eliminated
+          // Tier 2 mini Dewa defeated! Stage clears when ALL Boss Dewa clones are eliminated
           addBurstParticles(
             sim,
             m.x,
             m.y,
             34,
-            ['#FACC15', '#FB7185', '#38BDF8', '#FFFFFF'],
+            isMut
+              ? ['#E879F9', '#FB7185', '#34D399', '#FACC15']
+              : ['#FACC15', '#FB7185', '#38BDF8', '#FFFFFF'],
             'peel',
             1.45
           );
@@ -2312,35 +3174,88 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
 
           if (!anyBossLeft) {
             sim.monsters = [];
+            sim.pendingReinforcements = [];
             sim.hazards = [];
             addBurstParticles(
               sim,
               m.x,
               m.y,
-              52,
-              ['#FACC15', '#FEF08A', '#38BDF8', '#FB7185', '#FFFFFF'],
+              54,
+              isMut
+                ? ['#E879F9', '#FACC15', '#34D399', '#FB7185', '#FFFFFF']
+                : ['#FACC15', '#FEF08A', '#38BDF8', '#FB7185', '#FFFFFF'],
               'circle',
-              1.7
+              1.75
             );
-            addSplashRing(sim, m.x, m.y, '#38BDF8', 58);
-            sim.victoryDelay = 0.85;
+            addSplashRing(sim, m.x, m.y, isMut ? '#E879F9' : '#38BDF8', 60);
+            if (sim.wave >= MAX_WAVES) {
+              clearSavedVoyage();
+              setSavedRun(null);
+              sim.victoryDelay = 0.85;
+            } else {
+              addPopup(sim, m.x, m.y + 16, 'BOSS DEWA DEFEATED!', '#38BDF8');
+              trySpawnPowerUp(sim, m.x, m.y, 'boss_defeat');
+              sim.waveClearDelay = -0.35;
+            }
           } else {
             trySpawnPowerUp(sim, m.x, m.y, 'boss_defeat');
           }
           return true;
         }
 
-        // Boss Gil defeated -> clear minions/hazards, rare power-up chance, advance to Wave 6!
+        if (m.bossId === 'graffi') {
+          sim.monsters = [];
+          sim.pendingReinforcements = [];
+          sim.hazards = [];
+          addBurstParticles(
+            sim,
+            m.x,
+            m.y,
+            48,
+            isMut
+              ? ['#E879F9', '#FDE047', '#38BDF8', '#FB7185', '#FFFFFF']
+              : ['#FDE047', '#FB7185', '#F43F5E', '#FEF08A', '#FFFFFF'],
+            'peel',
+            1.65
+          );
+          addBurstParticles(
+            sim,
+            m.x,
+            m.y,
+            30,
+            ['#67E8F9', '#FACC15', '#FDA4AF'],
+            'circle',
+            1.45
+          );
+          addSplashRing(sim, m.x, m.y, '#FDE047', 58);
+          addSplashRing(sim, m.x, m.y, isMut ? '#E879F9' : '#FB7185', 36);
+          addPopup(sim, m.x, m.y - 16, `+${m.points}`, '#FACC15');
+          addPopup(
+            sim,
+            m.x,
+            m.y + 14,
+            isMut ? 'MUTATED GRAFFI STAR DEFEATED!' : 'GRAFFI STAR DEFEATED!',
+            '#FDE047'
+          );
+          trySpawnPowerUp(sim, m.x, m.y, 'boss_defeat');
+          sim.waveClearDelay = -0.35;
+          return true;
+        }
+
+        // Boss Gil / Mutated Boss Gil defeated
         sim.monsters = [];
+        sim.pendingReinforcements = [];
         sim.hazards = [];
         addBurstParticles(
           sim,
           m.x,
           m.y,
-          42,
-          ['#FACC15', '#FEF08A', '#C084FC', '#38BDF8', '#FFFFFF'],
+          46,
+          isMut
+            ? ['#E879F9', '#34D399', '#FACC15', '#FFFFFF']
+            : ['#FACC15', '#FEF08A', '#C084FC', '#38BDF8', '#FFFFFF'],
           'peel',
-          1.55
+          1.6
         );
         addBurstParticles(
           sim,
@@ -2351,10 +3266,16 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
           'circle',
           1.4
         );
-        addSplashRing(sim, m.x, m.y, '#FACC15', 52);
-        addSplashRing(sim, m.x, m.y, '#38BDF8', 32);
+        addSplashRing(sim, m.x, m.y, '#FACC15', 54);
+        addSplashRing(sim, m.x, m.y, isMut ? '#34D399' : '#38BDF8', 34);
         addPopup(sim, m.x, m.y - 16, `+${m.points}`, '#FACC15');
-        addPopup(sim, m.x, m.y + 14, 'BOSS GIL DEFEATED!', '#34D399');
+        addPopup(
+          sim,
+          m.x,
+          m.y + 14,
+          isMut ? 'MUTATED BOSS GIL DEFEATED!' : 'BOSS GIL DEFEATED!',
+          '#34D399'
+        );
         trySpawnPowerUp(sim, m.x, m.y, 'boss_defeat');
         sim.waveClearDelay = -0.35;
         return true;
@@ -2405,7 +3326,9 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             x: m.x,
             y: m.y,
             radius: m.radius,
-            shielded: m.kind === 'boss' && m.bossId === 'dewa' && (m.shieldActiveTimer ?? 0) > 0,
+            shielded:
+              (m.kind === 'boss' && m.bossId === 'dewa' && (m.shieldActiveTimer ?? 0) > 0) ||
+              (m.kind === 'boss' && m.bossId === 'gil' && (m.gilFeastState ?? 'idle') !== 'idle'),
             invulnerable: (m.splitInvuln ?? 0) > 0,
           }))
         );
@@ -2442,6 +3365,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       const { arenaW: W, arenaH: H } = sim;
       sim.elapsed += dt;
       if (sim.waveBannerTimer > 0) sim.waveBannerTimer = Math.max(0, sim.waveBannerTimer - dt);
+      if (sim.saveToastTimer > 0) sim.saveToastTimer = Math.max(0, sim.saveToastTimer - dt);
       if (sim.shakeTime > 0) sim.shakeTime = Math.max(0, sim.shakeTime - dt);
       if (sim.damageFlash > 0) sim.damageFlash = Math.max(0, sim.damageFlash - dt);
       if (sim.powerUpDropCooldown > 0) {
@@ -2589,12 +3513,15 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         }
       }
 
-      // Advance Boss ink hazards
+      // Advance Boss ink, kraken & shooting-star hazards
       for (let i = sim.hazards.length - 1; i >= 0; i--) {
         const hz = sim.hazards[i];
         hz.x += hz.vx * dt;
         hz.y += hz.vy * dt;
         hz.pulse += dt;
+        if (hz.spin) {
+          hz.angle = (hz.angle ?? 0) + hz.spin * dt;
+        }
 
         let shotDown = false;
         for (let bi = sim.bananas.length - 1; bi >= 0; bi--) {
@@ -2606,8 +3533,30 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             sim.bananas.splice(bi, 1);
             sim.hazards.splice(i, 1);
             awardPoints(sim, 25);
-            addBurstParticles(sim, hz.x, hz.y, 7, ['#E879F9', '#FACC15', '#FFFFFF'], 'peel', 0.75);
-            addPopup(sim, hz.x, hz.y - 8, '+25', '#F5D0FE');
+            let burstColors: string[];
+            let popupColor = '#F5D0FE';
+            if (hz.variant === 'iris') {
+              const pal =
+                IRIS_EYE_PALETTES[
+                  ((hz.irisPaletteIndex ?? 0) % IRIS_EYE_PALETTES.length + IRIS_EYE_PALETTES.length) %
+                    IRIS_EYE_PALETTES.length
+                ];
+              burstColors = [pal.outerFiber, pal.midFiber, pal.collarette, '#FFFFFF'];
+              popupColor = pal.spark;
+            } else if (hz.variant === 'enemy_banana') {
+              burstColors = ['#FACC15', '#FB7185', '#FFFFFF'];
+              popupColor = '#FDA4AF';
+            } else if (hz.variant === 'star') {
+              burstColors = ['#FDE047', '#FB7185', '#FFFFFF'];
+              popupColor = '#FDE047';
+            } else if (hz.variant === 'spit') {
+              burstColors = ['#34D399', '#67E8F9', '#FFFFFF'];
+              popupColor = '#6EE7B7';
+            } else {
+              burstColors = ['#E879F9', '#FACC15', '#FFFFFF'];
+            }
+            addBurstParticles(sim, hz.x, hz.y, 7, burstColors, 'peel', 0.78);
+            addPopup(sim, hz.x, hz.y - 8, '+25', popupColor);
             shotDown = true;
             break;
           }
@@ -2651,16 +3600,28 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
 
           if (m.bossId === 'dewa') {
             // ============================================================
-            // BOSS DEWA (Wave 6) — 3-TIER SPLITTING KRAKEN AI (1 -> 2 -> 4)
+            // STAGE 30 BOSS DEWA & FINAL STAGE 60 MUTATED BOSS DEWA
+            // 3-Tier Splitting Kraken + Abyssal Maelstrom + Unified Moods
             // ============================================================
             if (m.splitInvuln && m.splitInvuln > 0) {
               m.splitInvuln = Math.max(0, m.splitInvuln - dt);
             }
+            const isMut = Boolean(m.isMutated);
             const tier: DewaSplitTier = m.splitTier ?? 0;
-            const ratio = m.maxHp > 0 ? m.hp / m.maxHp : 0;
-            const phase = tier === 2 ? 3 : tier === 1 ? 2 : ratio <= 0.34 ? 3 : ratio <= 0.67 ? 2 : 1;
+            const tierCfg = getDewaTierConfig(tier, isMut);
+            const dewaMood = getBaseBossMood(m.hp, m.maxHp);
+            const phase =
+              tier === 2
+                ? 3
+                : tier === 1
+                ? 2
+                : dewaMood === 'angry'
+                ? 3
+                : dewaMood === 'mad'
+                ? 2
+                : 1;
             const baseTargetY = Math.min(
-              235,
+              238,
               Math.max(138, Math.min(182, Math.max(150, H * 0.27)) + (m.laneOffsetY ?? 0))
             );
             const marginX = m.radius + 36;
@@ -2668,11 +3629,150 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             if (m.shieldActiveTimer && m.shieldActiveTimer > 0) {
               m.shieldActiveTimer = Math.max(0, m.shieldActiveTimer - dt);
             }
+            if ((m.dewaCounterCooldown ?? 0) > 0) {
+              m.dewaCounterCooldown = Math.max(0, (m.dewaCounterCooldown ?? 0) - dt);
+            }
+
+            // Boss Dewa <= 50% HP Muscular Arm Catch -> Counter-Throw animation & launch!
+            if ((m.dewaCatchState ?? 'idle') === 'catching') {
+              m.dewaCatchTimer = Math.max(0, (m.dewaCatchTimer ?? 0) - dt);
+              m.dewaCatchProgress = 1;
+              if (m.dewaCatchTimer <= 0) {
+                const side = m.dewaCatchSide ?? 1;
+                const handOff = getDewaCatchHandOffset(tierCfg.scale, side, 'throwing');
+                const counter = getDewaCounterBananaSpec({
+                  handX: m.x + handOff.x,
+                  handY: m.y + handOff.y,
+                  shipX: ship.x,
+                  shipY: ship.y,
+                  isMutated: isMut,
+                });
+                sim.hazards.push({
+                  x: counter.x,
+                  y: counter.y,
+                  vx: counter.vx,
+                  vy: counter.vy,
+                  radius: counter.radius,
+                  pulse: 0,
+                  variant: 'enemy_banana',
+                  angle: 0,
+                  spin: counter.spin,
+                });
+                m.dewaCatchState = 'throwing';
+                m.dewaCatchTimer = 0.3;
+                sim.shakeTime = 0.14;
+                addSplashRing(sim, counter.x, counter.y, '#FB7185', 34);
+                addBurstParticles(sim, counter.x, counter.y, 10, ['#FACC15', '#FB7185', '#FFFFFF'], 'circle', 1.1);
+                addPopup(sim, m.x + side * 42, m.y - 16, 'RETURN TO SENDER!', '#FDA4AF');
+              }
+            } else if (m.dewaCatchState === 'throwing') {
+              m.dewaCatchTimer = Math.max(0, (m.dewaCatchTimer ?? 0) - dt);
+              m.dewaCatchProgress = Math.max(0, (m.dewaCatchTimer ?? 0) / 0.3);
+              if (m.dewaCatchTimer <= 0) {
+                m.dewaCatchState = 'idle';
+                m.dewaCatchProgress = 0;
+              }
+            }
 
             if (m.y < baseTargetY && (m.swoopState ?? 'idle') === 'idle') {
               m.y = Math.min(baseTargetY, m.y + m.vy * dt);
             } else {
-              const speedMult = tier === 2 ? 1.18 : tier === 1 ? 1.12 : phase === 3 ? 1.45 : phase === 2 ? 1.25 : 1.05;
+              const mutMult = isMut ? 1.15 : 1.0;
+              const speedMult =
+                (tier === 2 ? 1.24 : tier === 1 ? 1.18 : phase === 3 ? 1.54 : phase === 2 ? 1.32 : 1.12) *
+                mutMult;
+
+              // Follow-up shifted second curtain when enraged (Phase 3 Standard, Phase 2+ Mutated)
+              if ((m.specialSecondWaveTimer ?? 0) > 0) {
+                m.specialSecondWaveTimer = Math.max(0, (m.specialSecondWaveTimer ?? 0) - dt);
+                if (m.specialSecondWaveTimer <= 0) {
+                  const secondGap = m.specialSecondGapX ?? pickReachableSafeGapX(ship.x, W, Math.random());
+                  const wall2 = getBossCurtainSpecs({
+                    arenaW: W,
+                    spawnY: m.y + 32,
+                    gapCenterX: secondGap,
+                    gapWidth: isMut ? 104 : 112,
+                    speedY: isMut ? 306 : 284,
+                    spacing: isMut ? 40 : 44,
+                  });
+                  for (const b of wall2) {
+                    sim.hazards.push({
+                      x: b.x,
+                      y: b.y,
+                      vx: b.vx,
+                      vy: b.vy,
+                      radius: b.radius,
+                      pulse: Math.random() * 3,
+                      variant: 'kraken',
+                    });
+                  }
+                  addSplashRing(sim, m.x, m.y, isMut ? '#E879F9' : '#F43F5E', 54);
+                }
+              }
+
+              // Boss Dewa Special Move — ABYSSAL MAELSTROM (Arena-wide crimson orb curtain with tight dodge gap!)
+              if ((m.specialChargeTimer ?? 0) > 0) {
+                m.specialChargeTimer = Math.max(0, (m.specialChargeTimer ?? 0) - dt);
+                if (m.specialChargeTimer <= 0) {
+                  const gapX = m.specialGapX ?? W / 2;
+                  const gapW = m.specialGapWidth ?? (isMut ? 104 : 108);
+                  const wall = getBossCurtainSpecs({
+                    arenaW: W,
+                    spawnY: m.y + 30,
+                    gapCenterX: gapX,
+                    gapWidth: gapW,
+                    speedY:
+                      (tier === 0 ? (phase === 3 ? 298 : 276) : 262) + (isMut ? 26 : 0),
+                    spacing: isMut ? 40 : 44,
+                  });
+                  for (const b of wall) {
+                    sim.hazards.push({
+                      x: b.x,
+                      y: b.y,
+                      vx: b.vx,
+                      vy: b.vy,
+                      radius: b.radius,
+                      pulse: Math.random() * 3,
+                      variant: 'kraken',
+                    });
+                  }
+                  sim.shakeTime = 0.22;
+                  addSplashRing(sim, m.x, m.y, isMut ? '#E879F9' : '#FACC15', 60);
+                  m.specialCooldown =
+                    tier === 0
+                      ? phase === 3
+                        ? isMut
+                          ? 3.7
+                          : 4.2
+                        : isMut
+                        ? 4.6
+                        : 5.2
+                      : isMut
+                      ? 5.8
+                      : 6.6;
+                  if (tier === 0 && (phase === 3 || (isMut && phase >= 2))) {
+                    m.specialSecondGapX = pickReachableSafeGapX(gapX, W, Math.random());
+                    m.specialSecondWaveTimer = isMut ? 0.68 : 0.72;
+                  }
+                }
+              } else if ((tier === 0 || tier === 1) && (m.swoopState ?? 'idle') === 'idle') {
+                m.specialCooldown = (m.specialCooldown ?? 5.0) - dt;
+                const anotherCharging = sim.monsters.some(
+                  (other) => other.id !== m.id && (other.specialChargeTimer ?? 0) > 0
+                );
+                if (m.specialCooldown <= 0 && !anotherCharging) {
+                  m.specialGapX = pickReachableSafeGapX(ship.x, W, Math.random());
+                  m.specialGapWidth = tier === 0 ? (isMut ? 104 : 108) : isMut ? 108 : 114;
+                  m.specialChargeTimer = isMut ? 0.66 : 0.7;
+                  addPopup(
+                    sim,
+                    m.x,
+                    m.y - m.radius - 12,
+                    isMut ? 'MUTATED MAELSTROM!' : 'ABYSSAL MAELSTROM!',
+                    isMut ? '#F0ABFC' : '#FDE047'
+                  );
+                }
+              }
 
               // Kraken Swoop Slam (Prime Phase 2+ & Medium Tier 1 clones)
               const swoopState = m.swoopState ?? 'idle';
@@ -2685,69 +3785,77 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                   m.x = W - marginX;
                   m.vx = -Math.abs(m.vx);
                 }
-                m.y = baseTargetY + Math.sin(sim.elapsed * (tier === 2 ? 3.5 : 2.6) + m.phase) * 12;
+                m.y = baseTargetY + Math.sin(sim.elapsed * (tier === 2 ? 3.9 : 2.9) + m.phase) * 12;
 
-                if ((tier === 0 && phase >= 2) || tier === 1) {
-                  m.swoopCooldown = (m.swoopCooldown ?? 5.5) - dt;
+                if (((tier === 0 && (phase >= 2 || isMut)) || tier === 1) && (m.specialChargeTimer ?? 0) <= 0) {
+                  m.swoopCooldown = (m.swoopCooldown ?? 4.6) - dt;
                   if (m.swoopCooldown <= 0) {
                     m.swoopState = 'telegraph';
-                    m.swoopTimer = 0.62;
-                    addPopup(sim, m.x, m.y - m.radius - 8, 'KRAKEN SLAM!', '#FDE047');
+                    m.swoopTimer = isMut ? 0.5 : 0.56;
+                    addPopup(sim, m.x, m.y - m.radius - 8, isMut ? 'ELDRITCH SLAM!' : 'KRAKEN SLAM!', '#FDE047');
                   }
                 }
               } else if (swoopState === 'telegraph') {
                 m.swoopTimer = (m.swoopTimer ?? 0) - dt;
                 const trackDx = ship.x - m.x;
-                m.x += Math.sign(trackDx) * Math.min(Math.abs(trackDx), 115 * dt);
+                m.x += Math.sign(trackDx) * Math.min(Math.abs(trackDx), (isMut ? 155 : 135) * dt);
                 if (m.swoopTimer <= 0) {
                   m.swoopState = 'diving';
                 }
               } else if (swoopState === 'diving') {
                 const diveLimitY = Math.min(H - 138, H * 0.6);
-                m.y += (tier === 0 ? 470 : 410) * dt;
+                m.y += ((tier === 0 ? 505 : 445) + (isMut ? 55 : 0)) * dt;
                 if (m.y >= diveLimitY) {
                   m.y = diveLimitY;
                   m.swoopState = 'returning';
-                  sim.shakeTime = 0.18;
-                  addSplashRing(sim, m.x, m.y + 24, '#FB7185', 38);
-                  const slamSpreads = tier === 0 ? [-150, -60, 60, 150] : [-100, 100];
+                  sim.shakeTime = 0.2;
+                  addSplashRing(sim, m.x, m.y + 24, isMut ? '#E879F9' : '#FB7185', 44);
+                  const slamSpreads =
+                    tier === 0
+                      ? isMut
+                        ? [-240, -180, -120, -60, 0, 60, 120, 180, 240]
+                        : [-210, -130, -52, 52, 130, 210]
+                      : isMut
+                      ? [-170, -85, 0, 85, 170]
+                      : [-140, -48, 48, 140];
                   for (const sx of slamSpreads) {
                     sim.hazards.push({
                       x: m.x,
                       y: m.y + 24,
                       vx: sx,
-                      vy: 230,
-                      radius: 9,
+                      vy: isMut ? 278 : 258,
+                      radius: 9.5,
                       pulse: Math.random() * 3,
                       variant: 'kraken',
                     });
                   }
                 }
               } else if (swoopState === 'returning') {
-                m.y -= 310 * dt;
+                m.y -= (isMut ? 360 : 330) * dt;
                 if (m.y <= baseTargetY) {
                   m.y = baseTargetY;
                   m.swoopState = 'idle';
-                  m.swoopCooldown = tier === 0 ? 5.2 : 7.0;
+                  m.swoopCooldown = tier === 0 ? (isMut ? 3.8 : 4.4) : isMut ? 5.2 : 6.0;
                 }
               }
 
-              // Prime Dewa Aegis Shield in low HP (never active on split swarm to keep 2x/4x readable)
-              if (tier === 0 && phase === 3 && (m.shieldActiveTimer ?? 0) <= 0) {
-                m.shieldCooldown = (m.shieldCooldown ?? 5.8) - dt;
+              // Prime Dewa Aegis Shield in low HP (or Phase 2+ Mutated)
+              if (tier === 0 && (phase === 3 || (isMut && phase >= 2)) && (m.shieldActiveTimer ?? 0) <= 0) {
+                m.shieldCooldown = (m.shieldCooldown ?? 5.0) - dt;
                 if (m.shieldCooldown <= 0) {
-                  m.shieldActiveTimer = 1.05;
-                  m.shieldCooldown = 6.8;
-                  addSplashRing(sim, m.x, m.y, '#38BDF8', 56);
-                  addPopup(sim, m.x, m.y - 68, 'KRAKEN AEGIS!', '#38BDF8');
-                  for (let k = 0; k < 6; k++) {
-                    const ang = Math.PI * 0.18 + (k / 5) * (Math.PI * 0.64);
+                  m.shieldActiveTimer = isMut ? 1.15 : 1.05;
+                  m.shieldCooldown = isMut ? 4.9 : 6.0;
+                  addSplashRing(sim, m.x, m.y, isMut ? '#E879F9' : '#38BDF8', 58);
+                  addPopup(sim, m.x, m.y - 68, isMut ? 'VOID AEGIS!' : 'KRAKEN AEGIS!', '#38BDF8');
+                  const count = isMut ? 10 : 8;
+                  for (let k = 0; k < count; k++) {
+                    const ang = Math.PI * 0.12 + (k / (count - 1)) * (Math.PI * 0.76);
                     sim.hazards.push({
                       x: m.x,
                       y: m.y + 24,
-                      vx: Math.cos(ang) * 230,
-                      vy: Math.sin(ang) * 230,
-                      radius: 9,
+                      vx: Math.cos(ang) * (isMut ? 280 : 258),
+                      vy: Math.sin(ang) * (isMut ? 280 : 258),
+                      radius: 9.5,
                       pulse: k * 0.5,
                       variant: 'kraken',
                     });
@@ -2756,11 +3864,11 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
               }
 
               // Rising ear steam on enraged Prime or Split clones
-              if (phase >= 2) {
+              if (phase >= 2 || isMut) {
                 m.steamTimer = (m.steamTimer ?? 0) - dt;
                 if (m.steamTimer <= 0) {
-                  m.steamTimer = tier === 2 ? 0.28 : phase === 3 ? 0.12 : 0.22;
-                  const s = DEWA_SPLIT_TIERS[tier].scale;
+                  m.steamTimer = tier === 2 ? 0.24 : phase === 3 ? 0.1 : 0.19;
+                  const s = tierCfg.scale;
                   for (const dir of [-1, 1]) {
                     if (sim.particles.length < 240) {
                       sim.particles.push({
@@ -2771,7 +3879,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                         life: 0.4 + Math.random() * 0.2,
                         maxLife: 0.6,
                         size: (5 + Math.random() * 3) * s,
-                        color: 'rgba(254, 202, 202, 0.78)',
+                        color: isMut ? 'rgba(232, 121, 249, 0.72)' : 'rgba(254, 202, 202, 0.78)',
                         shape: 'circle',
                         angle: 0,
                         spin: 0,
@@ -2781,32 +3889,35 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                 }
               }
 
-              // Scaled Kraken Barrages (keeps 1 -> 2 -> 4 chaotic yet dodgeable!)
+              // Heavy Kraken Barrages (intense bullet-hell pressure across 1 -> 2 -> 4!)
               m.attackCooldown -= dt;
-              if (m.attackCooldown <= 0) {
+              if (m.attackCooldown <= 0 && (m.specialChargeTimer ?? 0) <= 0) {
                 m.barrageToggle = ((m.barrageToggle ?? 0) + 1) % 3;
                 if (tier === 0) {
-                  m.attackCooldown = phase === 3 ? 0.92 : phase === 2 ? 1.12 : 1.3;
+                  m.attackCooldown =
+                    (phase === 3 ? 0.68 : phase === 2 ? 0.82 : 0.96) * (isMut ? 0.88 : 1);
                 } else if (tier === 1) {
-                  m.attackCooldown = 1.48 + Math.random() * 0.28;
+                  m.attackCooldown = (isMut ? 0.96 : 1.1) + Math.random() * 0.22;
                 } else {
-                  m.attackCooldown = 1.95 + Math.random() * 0.5;
+                  m.attackCooldown = (isMut ? 1.24 : 1.4) + Math.random() * 0.34;
                 }
 
                 if (m.barrageToggle === 0 && tier < 2) {
                   const fan =
                     tier === 0
-                      ? phase === 3
-                        ? [-145, -88, -32, 32, 88, 145]
-                        : [-120, -60, 0, 60, 120]
-                      : [-76, 0, 76];
+                      ? phase === 3 || isMut
+                        ? [-230, -172, -115, -58, 0, 58, 115, 172, 230]
+                        : [-180, -120, -60, 0, 60, 120, 180]
+                      : isMut
+                      ? [-168, -112, -56, 0, 56, 112, 168]
+                      : [-140, -70, 0, 70, 140];
                   for (const sx of fan) {
                     sim.hazards.push({
-                      x: m.x + sx * 0.2,
+                      x: m.x + sx * 0.18,
                       y: m.y + m.radius * 0.65,
                       vx: sx,
-                      vy: tier === 0 ? 250 : 225,
-                      radius: 9,
+                      vy: (tier === 0 ? 280 : 252) + (isMut ? 24 : 0),
+                      radius: 9.5,
                       pulse: Math.random() * 3,
                       variant: 'kraken',
                     });
@@ -2815,13 +3926,24 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                   const dx = ship.x - m.x;
                   const dy = Math.max(80, ship.y - (m.y + 30));
                   const dist = Math.hypot(dx, dy) || 1;
-                  const speed = tier === 2 ? 255 : tier === 1 ? 270 : 285;
+                  const speed = (tier === 2 ? 278 : tier === 1 ? 298 : 318) + (isMut ? 26 : 0);
                   const baseVx = (dx / dist) * speed;
                   const baseVy = (dy / dist) * speed;
-                  const offsets = tier === 0 ? [-50, 0, 50] : tier === 1 ? [-32, 32] : [0];
+                  const offsets =
+                    tier === 0
+                      ? isMut
+                        ? [-135, -90, -45, 0, 45, 90, 135]
+                        : [-108, -54, 0, 54, 108]
+                      : tier === 1
+                      ? isMut
+                        ? [-84, -28, 28, 84]
+                        : [-64, 0, 64]
+                      : isMut
+                      ? [-44, 0, 44]
+                      : [-28, 28];
                   for (const ox of offsets) {
                     sim.hazards.push({
-                      x: m.x + ox * 0.3,
+                      x: m.x + ox * 0.25,
                       y: m.y + m.radius * 0.6,
                       vx: baseVx + ox,
                       vy: baseVy,
@@ -2833,28 +3955,30 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                 }
               }
 
-              // Minion summons only on Prime Dewa so 2x/4x Kraken splits stay the star of the arena
+              // Minion summons on Prime Dewa
               if (tier === 0) {
                 m.spawnCooldown -= dt;
-                if (m.spawnCooldown <= 0 && sim.monsters.length < 5) {
-                  m.spawnCooldown = 5.0;
-                  for (const offset of [-72, 72]) {
+                if (m.spawnCooldown <= 0 && sim.monsters.length < (isMut ? 7 : 6)) {
+                  m.spawnCooldown = isMut ? 3.4 : 4.2;
+                  const offsets = isMut ? [-118, -40, 40, 118] : [-92, 0, 92];
+                  for (const offset of offsets) {
                     const mx = Math.max(70, Math.min(W - 70, m.x + offset));
                     newMinions.push({
                       id: sim.nextEntityId++,
                       kind: 'mini',
+                      mutatedTint: isMut,
                       x: mx,
                       y: m.y + 44,
                       baseX: mx,
                       vx: 0,
-                      vy: 78,
-                      swayAmp: 50,
-                      swayFreq: 2.6,
+                      vy: isMut ? 98 : 86,
+                      swayAmp: 54,
+                      swayFreq: 2.9,
                       phase: Math.random() * Math.PI * 2,
-                      hp: 1,
-                      maxHp: 1,
+                      hp: isMut ? 2 : 1,
+                      maxHp: isMut ? 2 : 1,
                       radius: 16,
-                      points: 80,
+                      points: isMut ? 110 : 80,
                       hitFlash: 0,
                       attackCooldown: 99,
                       spawnCooldown: 99,
@@ -2863,44 +3987,566 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                 }
               }
             }
-          } else {
+          } else if (m.bossId === 'graffi') {
             // ============================================================
-            // BOSS GIL (Wave 5) — Expressive 4-Mood Octopus Boss AI
+            // STAGE 10 GRAFFI STAR & STAGE 40 MUTATED GRAFFI STAR
+            // Starfish Boss: Animated Human-Hand Iris Eye Art Barrage + Shooting Stars + Starfall Curtain
             // ============================================================
-            const mood = getBaseBossMood(m.hp, m.maxHp);
-            const enraged = mood === 'mad' || mood === 'angry';
-            const targetY = Math.min(172, Math.max(140, H * 0.25));
+            const graffiMood = getBaseBossMood(m.hp, m.maxHp);
+            const isMut = Boolean(m.isMutated);
+            const s = m.bossScale ?? (isMut ? 1.28 : 1.0);
+            const targetY = Math.min(186, Math.max(152, H * 0.27));
+            const marginX = Math.round(118 * s);
+
+            const handState = m.handState ?? 'hidden';
+            const handActive = handState !== 'hidden';
+            const chargingAny =
+              (m.starChargeTimer ?? 0) > 0 ||
+              (m.specialChargeTimer ?? 0) > 0 ||
+              handState === 'charging';
+            const spinRate = chargingAny
+              ? isMut
+                ? 3.6
+                : 3.1
+              : graffiMood === 'angry'
+              ? 1.55
+              : graffiMood === 'mad'
+              ? 1.15
+              : graffiMood === 'upset'
+              ? 0.92
+              : 0.78;
+            m.starSpinAngle = (m.starSpinAngle ?? -Math.PI / 2) + spinRate * dt;
+            if ((m.handRecoil ?? 0) > 0) {
+              m.handRecoil = Math.max(0, (m.handRecoil ?? 0) - dt * 4.5);
+            }
+            if ((m.leftThrowAnim ?? 0) > 0) {
+              m.leftThrowAnim = Math.max(0, (m.leftThrowAnim ?? 0) - dt * 3.8);
+            }
+            if ((m.rightThrowAnim ?? 0) > 0) {
+              m.rightThrowAnim = Math.max(0, (m.rightThrowAnim ?? 0) - dt * 3.8);
+            }
+
             if (m.y < targetY) {
               m.y = Math.min(targetY, m.y + m.vy * dt);
             } else {
               const speedMult =
-                mood === 'angry' ? 1.55 : mood === 'mad' ? 1.28 : mood === 'upset' ? 1.12 : 1;
-              m.x += m.vx * speedMult * dt;
-              if (m.x < 102) {
-                m.x = 102;
-                m.vx = Math.abs(m.vx);
-              } else if (m.x > W - 102) {
-                m.x = W - 102;
-                m.vx = -Math.abs(m.vx);
+                (graffiMood === 'angry'
+                  ? 1.58
+                  : graffiMood === 'mad'
+                  ? 1.34
+                  : graffiMood === 'upset'
+                  ? 1.18
+                  : 1.08) *
+                (isMut ? 1.15 : 1.0) *
+                (handState === 'charging' || handState === 'firing' ? 0.52 : 1.0);
+              if ((m.specialChargeTimer ?? 0) <= 0) {
+                m.x += m.vx * speedMult * dt;
+                if (m.x < marginX) {
+                  m.x = marginX;
+                  m.vx = Math.abs(m.vx);
+                } else if (m.x > W - marginX) {
+                  m.x = W - marginX;
+                  m.vx = -Math.abs(m.vx);
+                }
               }
-              m.y = targetY + Math.sin(sim.elapsed * 2.2) * 10;
+              m.y = targetY + Math.sin(sim.elapsed * 2.8) * 14;
 
-              // Emit rising comic steam puffs from both ears when Mad (gentle) or Angry (intense!)
-              if (mood === 'mad' || mood === 'angry') {
+              // Radiant sparks when enraged or mutated
+              if (graffiMood === 'angry' || isMut) {
                 m.steamTimer = (m.steamTimer ?? 0) - dt;
                 if (m.steamTimer <= 0) {
-                  m.steamTimer = mood === 'angry' ? 0.09 : 0.24;
+                  m.steamTimer = graffiMood === 'angry' ? 0.11 : 0.2;
+                  const sparkA = Math.random() * Math.PI * 2;
+                  if (sim.particles.length < 230) {
+                    sim.particles.push({
+                      x: m.x + Math.cos(sparkA) * (68 * s),
+                      y: m.y + Math.sin(sparkA) * (68 * s),
+                      vx: Math.cos(sparkA) * (36 + Math.random() * 28),
+                      vy: Math.sin(sparkA) * (36 + Math.random() * 28) - 18,
+                      life: 0.36 + Math.random() * 0.18,
+                      maxLife: 0.54,
+                      size: 3.5 + Math.random() * 2.5,
+                      color: isMut
+                        ? Math.random() < 0.5
+                          ? '#E879F9'
+                          : '#34D399'
+                        : Math.random() < 0.5
+                        ? '#FDE047'
+                        : '#FB7185',
+                      shape: 'circle',
+                      angle: 0,
+                      spin: 0,
+                    });
+                  }
+                }
+              }
+
+              // ============================================================
+              // SIGNATURE SPECIAL: MUSCULAR WHITE-OUTLINED HUMAN ARMS — FREQUENT HEAVY IRIS THROW BARRAGE
+              // ============================================================
+              if (handState === 'hidden') {
+                if ((m.specialChargeTimer ?? 0) <= 0 && (m.specialSecondWaveTimer ?? 0) <= 0) {
+                  m.handCooldown = (m.handCooldown ?? 2.8) - dt;
+                  if (m.handCooldown <= 0) {
+                    m.handState = 'emerging';
+                    m.handProgress = 0;
+                    m.handTimer = 0.3;
+                    m.starChargeTimer = 0;
+                    addPopup(
+                      sim,
+                      m.x,
+                      m.y - m.radius - 14,
+                      isMut ? 'MUTATED IRIS BARRAGE!' : 'IRIS EYE BARRAGE!',
+                      '#67E8F9'
+                    );
+                  }
+                }
+              } else if (handState === 'emerging') {
+                m.handProgress = Math.min(1, (m.handProgress ?? 0) + dt / 0.3);
+                if (m.handProgress >= 1) {
+                  m.handState = 'charging';
+                  m.handTimer = isMut ? 0.62 : 0.72;
+                  const offs = getGraffiHandOffsets(s, 1, 0);
+                  addSplashRing(sim, m.x + offs.leftX, m.y + offs.leftY, '#38BDF8', 26);
+                  addSplashRing(sim, m.x + offs.rightX, m.y + offs.rightY, '#F59E0B', 26);
+                }
+              } else if (handState === 'charging') {
+                m.handTimer = Math.max(0, (m.handTimer ?? 0) - dt);
+                // Swirling assorted-color iris energy particles converging into both open muscular hands
+                if (Math.random() < 0.72 && sim.particles.length < 235) {
+                  const offs = getGraffiHandOffsets(s, 1, 0);
+                  const side = Math.random() < 0.5 ? -1 : 1;
+                  const px = m.x + (side < 0 ? offs.leftX : offs.rightX);
+                  const py = m.y + (side < 0 ? offs.leftY : offs.rightY);
+                  const ang = Math.random() * Math.PI * 2;
+                  const dist = 30 + Math.random() * 26;
+                  const pal =
+                    IRIS_EYE_PALETTES[Math.floor(Math.random() * IRIS_EYE_PALETTES.length)];
+                  sim.particles.push({
+                    x: px + Math.cos(ang) * dist,
+                    y: py + Math.sin(ang) * dist,
+                    vx: -Math.cos(ang) * 105,
+                    vy: -Math.sin(ang) * 105,
+                    life: 0.28,
+                    maxLife: 0.28,
+                    size: 3.4 + Math.random() * 2.4,
+                    color: pal.midFiber,
+                    shape: 'circle',
+                    angle: 0,
+                    spin: 0,
+                  });
+                }
+                if (m.handTimer <= 0) {
+                  m.handState = 'firing';
+                  // More frequent & heavier barrage: 5-6 volleys Standard, 6-7 volleys Mutated!
+                  m.handVolleysLeft = isMut
+                    ? graffiMood === 'angry'
+                      ? 7
+                      : 6
+                    : graffiMood === 'angry'
+                    ? 6
+                    : 5;
+                  m.handVolleyGap = 0;
+                }
+              } else if (handState === 'firing') {
+                m.handVolleyGap = Math.max(0, (m.handVolleyGap ?? 0) - dt);
+                if (m.handVolleyGap <= 0 && (m.handVolleysLeft ?? 0) > 0) {
+                  const volleyIdx = m.handVolleyIndex ?? 0;
+                  // Athletic alternating throwing rhythm: left whip -> right whip -> twin double-arm slam!
+                  const phase3 = volleyIdx % 3;
+                  const activeHand: 'both' | 'left' | 'right' =
+                    phase3 === 0 ? 'left' : phase3 === 1 ? 'right' : 'both';
+
+                  if (activeHand === 'left' || activeHand === 'both') {
+                    m.leftThrowAnim = 1;
+                  }
+                  if (activeHand === 'right' || activeHand === 'both') {
+                    m.rightThrowAnim = 1;
+                  }
+
+                  const offs = getGraffiHandOffsets(
+                    s,
+                    1,
+                    1,
+                    m.leftThrowAnim ?? 0,
+                    m.rightThrowAnim ?? 0
+                  );
+                  const leftHandX = m.x + offs.leftX;
+                  const leftHandY = m.y + offs.leftY;
+                  const rightHandX = m.x + offs.rightX;
+                  const rightHandY = m.y + offs.rightY;
+
+                  const irisSpecs = getGraffiHandIrisBarrageSpecs({
+                    leftHandX,
+                    leftHandY,
+                    rightHandX,
+                    rightHandY,
+                    shipX: ship.x,
+                    shipY: ship.y,
+                    mood: graffiMood,
+                    isMutated: isMut,
+                    volleyIndex: volleyIdx,
+                    activeHand,
+                  });
+
+                  for (const spec of irisSpecs) {
+                    sim.hazards.push({
+                      x: spec.x,
+                      y: spec.y,
+                      vx: spec.vx,
+                      vy: spec.vy,
+                      radius: spec.radius,
+                      pulse: Math.random() * 4,
+                      variant: 'iris',
+                      angle: Math.random() * Math.PI * 2,
+                      spin: spec.spin,
+                      irisPaletteIndex: spec.irisPaletteIndex,
+                    });
+                  }
+
+                  const palL = IRIS_EYE_PALETTES[volleyIdx % IRIS_EYE_PALETTES.length];
+                  const palR = IRIS_EYE_PALETTES[(volleyIdx + 3) % IRIS_EYE_PALETTES.length];
+                  if (activeHand === 'left' || activeHand === 'both') {
+                    addSplashRing(sim, leftHandX, leftHandY, palL.midFiber, 30);
+                  }
+                  if (activeHand === 'right' || activeHand === 'both') {
+                    addSplashRing(sim, rightHandX, rightHandY, palR.midFiber, 30);
+                  }
+
+                  m.handRecoil = 1;
+                  m.handVolleyIndex = volleyIdx + 1;
+                  m.handVolleysLeft = (m.handVolleysLeft ?? 1) - 1;
+                  m.handVolleyGap = isMut ? 0.21 : 0.24;
+                } else if ((m.handVolleysLeft ?? 0) <= 0 && (m.handVolleyGap ?? 0) <= 0) {
+                  m.handState = 'retracting';
+                  m.handTimer = 0.3;
+                }
+              } else if (handState === 'retracting') {
+                m.handProgress = Math.max(0, (m.handProgress ?? 0) - dt / 0.3);
+                if (m.handProgress <= 0) {
+                  m.handState = 'hidden';
+                  // Much more frequent Iris throw skill cooldown!
+                  m.handCooldown = isMut
+                    ? graffiMood === 'angry'
+                      ? 2.0
+                      : 2.6
+                    : graffiMood === 'angry'
+                    ? 2.4
+                    : 3.1;
+                }
+              }
+
+              // Follow-up shifted Starfall Curtain when enraged (Angry Standard, Mad+ Mutated)
+              if ((m.specialSecondWaveTimer ?? 0) > 0) {
+                m.specialSecondWaveTimer = Math.max(0, (m.specialSecondWaveTimer ?? 0) - dt);
+                if (m.specialSecondWaveTimer <= 0) {
+                  const secondGap = m.specialSecondGapX ?? pickReachableSafeGapX(ship.x, W, Math.random());
+                  const wall2 = getBossCurtainSpecs({
+                    arenaW: W,
+                    spawnY: m.y + 30,
+                    gapCenterX: secondGap,
+                    gapWidth: isMut ? 100 : 108,
+                    speedY: isMut ? 314 : 286,
+                    bulletRadius: 10,
+                    spacing: isMut ? 38 : 42,
+                  });
+                  for (const sp of wall2) {
+                    sim.hazards.push({
+                      x: sp.x,
+                      y: sp.y,
+                      vx: sp.vx,
+                      vy: sp.vy,
+                      radius: sp.radius,
+                      pulse: Math.random() * 3,
+                      variant: 'star',
+                      angle: Math.random() * Math.PI * 2,
+                      spin: sp.spin,
+                    });
+                  }
+                  addSplashRing(sim, m.x, m.y, isMut ? '#E879F9' : '#FB7185', 54);
+                }
+              }
+
+              // GRAFFI STAR Special Move — STARFALL CURTAIN (Near-full-arena star wall with tight safe gap!)
+              if ((m.specialChargeTimer ?? 0) > 0) {
+                m.specialChargeTimer = Math.max(0, (m.specialChargeTimer ?? 0) - dt);
+                if (m.specialChargeTimer <= 0) {
+                  const gapX = m.specialGapX ?? W / 2;
+                  const gapW = m.specialGapWidth ?? (isMut ? 100 : 106);
+                  const wall = getBossCurtainSpecs({
+                    arenaW: W,
+                    spawnY: m.y + 28,
+                    gapCenterX: gapX,
+                    gapWidth: gapW,
+                    speedY:
+                      (graffiMood === 'angry' ? 298 : graffiMood === 'mad' ? 280 : 262) +
+                      (isMut ? 28 : 0),
+                    bulletRadius: 10,
+                    spacing: isMut ? 38 : 42,
+                  });
+                  for (const sp of wall) {
+                    sim.hazards.push({
+                      x: sp.x,
+                      y: sp.y,
+                      vx: sp.vx,
+                      vy: sp.vy,
+                      radius: sp.radius,
+                      pulse: Math.random() * 3,
+                      variant: 'star',
+                      angle: Math.random() * Math.PI * 2,
+                      spin: sp.spin,
+                    });
+                  }
+                  sim.shakeTime = 0.18;
+                  addSplashRing(sim, m.x, m.y, '#FDE047', 58);
+                  m.specialCooldown =
+                    (graffiMood === 'angry' ? 4.0 : 5.0) * (isMut ? 0.88 : 1.0);
+                  if (graffiMood === 'angry' || (isMut && graffiMood === 'mad')) {
+                    m.specialSecondGapX = pickReachableSafeGapX(gapX, W, Math.random());
+                    m.specialSecondWaveTimer = isMut ? 0.64 : 0.7;
+                  }
+                }
+              } else if (!handActive) {
+                m.specialCooldown = (m.specialCooldown ?? 5.2) - dt;
+                if (m.specialCooldown <= 0) {
+                  m.specialGapX = pickReachableSafeGapX(ship.x, W, Math.random());
+                  m.specialGapWidth = isMut ? 100 : graffiMood === 'angry' ? 104 : 108;
+                  m.specialChargeTimer = isMut ? 0.64 : 0.68;
+                  m.starChargeTimer = 0;
+                  addPopup(
+                    sim,
+                    m.x,
+                    m.y - m.radius - 12,
+                    isMut ? 'MUTATED STARFALL!' : 'STARFALL CURTAIN!',
+                    '#FDE047'
+                  );
+                }
+              }
+
+              // Regular dense Shooting-Star volleys (7-11 starburst / 5-7 aimed comets)
+              if ((m.specialChargeTimer ?? 0) <= 0 && !handActive) {
+                if ((m.starChargeTimer ?? 0) > 0) {
+                  m.starChargeTimer = Math.max(0, (m.starChargeTimer ?? 0) - dt);
+                  if (m.starChargeTimer <= 0) {
+                    const toggle = m.barrageToggle ?? 0;
+                    const mode = toggle % 2 === 0 ? 'starburst' : 'comet';
+                    m.barrageToggle = toggle + 1;
+                    const stars = getStarfishVolleySpecs({
+                      mode,
+                      bossX: m.x,
+                      bossY: m.y,
+                      armRadius: 94 * s,
+                      spinAngle: m.starSpinAngle ?? -Math.PI / 2,
+                      shipX: ship.x,
+                      shipY: ship.y,
+                      mood: graffiMood,
+                      isMutated: isMut,
+                    });
+                    for (const sp of stars) {
+                      sim.hazards.push({
+                        x: sp.x,
+                        y: sp.y,
+                        vx: sp.vx,
+                        vy: sp.vy,
+                        radius: sp.radius,
+                        pulse: Math.random() * 3,
+                        variant: 'star',
+                        angle: Math.random() * Math.PI * 2,
+                        spin: sp.spin,
+                      });
+                    }
+                    addSplashRing(sim, m.x, m.y, '#FDE047', 44);
+                    m.attackCooldown =
+                      (graffiMood === 'angry'
+                        ? 0.74
+                        : graffiMood === 'mad'
+                        ? 0.9
+                        : graffiMood === 'upset'
+                        ? 1.02
+                        : 1.12) * (isMut ? 0.86 : 1.0);
+                  }
+                } else {
+                  m.attackCooldown -= dt;
+                  if (m.attackCooldown <= 0) {
+                    m.starChargeTimer = isMut ? 0.24 : 0.28;
+                  }
+                }
+              }
+            }
+          } else {
+            // ============================================================
+            // STAGE 20 BOSS GIL & STAGE 50 MUTATED BOSS GIL
+            // Heavy Ink Barrages + INK TSUNAMI Special Move + Bio-Octopus Escalation
+            // ============================================================
+            const mood = getBaseBossMood(m.hp, m.maxHp);
+            const isMut = Boolean(m.isMutated);
+            const s = m.bossScale ?? (isMut ? 1.28 : 1.0);
+            const enraged = mood === 'mad' || mood === 'angry';
+            const targetY = Math.min(182, Math.max(146, H * 0.26));
+            const marginX = Math.round(108 * s);
+            if (m.y < targetY) {
+              m.y = Math.min(targetY, m.y + m.vy * dt);
+            } else if ((m.gilFeastState ?? 'idle') !== 'idle') {
+              // ============================================================
+              // BOSS GIL ONE-TIME 20% HP SUPER POWER — BANANA FEAST!
+              // Grows muscular human arms, catches the ship's bananas,
+              // grumpily eats them all with funny animation, and heals +50% HP!
+              // ============================================================
+              const feastState = m.gilFeastState ?? 'idle';
+              m.y = targetY + Math.sin(sim.elapsed * 4.5) * 8;
+
+              if (feastState === 'emerging') {
+                m.gilFeastProgress = Math.min(1, (m.gilFeastProgress ?? 0) + dt / 0.36);
+                if (m.gilFeastProgress >= 1) {
+                  m.gilFeastState = 'catching';
+                  m.gilFeastTimer = 2.15;
+                  addPopup(sim, m.x, m.y - m.radius - 12, 'GIMME THOSE BANANAS!', '#FDE047');
+                }
+              } else if (feastState === 'catching') {
+                // Drift eagerly toward the ship's firing lane to snatch incoming bananas!
+                const trackDx = ship.x - m.x;
+                m.x += Math.sign(trackDx) * Math.min(Math.abs(trackDx), 185 * dt);
+                m.x = Math.max(marginX, Math.min(W - marginX, m.x));
+
+                // Vacuum/catch any player banana within generous muscular arm reach!
+                const catchReach = m.radius + 98 * s;
+                for (let bi = sim.bananas.length - 1; bi >= 0; bi--) {
+                  const b = sim.bananas[bi];
+                  const dx = b.x - m.x;
+                  const dy = b.y - m.y;
+                  if (dx * dx + dy * dy <= catchReach * catchReach) {
+                    sim.bananas.splice(bi, 1);
+                    m.gilBananasCaught = (m.gilBananasCaught ?? 0) + 1;
+                    addBurstParticles(sim, b.x, b.y, 6, ['#FACC15', '#FEF08A', '#34D399'], 'circle', 0.85);
+                    if ((m.gilBananasCaught ?? 0) % 2 === 1) {
+                      const catchQuips = ['YOINK!', 'MINE!', 'SNATCHED!', 'DELICIOUS!'];
+                      addPopup(
+                        sim,
+                        b.x,
+                        b.y - 10,
+                        catchQuips[(m.gilBananasCaught ?? 0) % catchQuips.length],
+                        '#FDE047'
+                      );
+                    }
+                  }
+                }
+
+                m.gilFeastTimer = Math.max(0, (m.gilFeastTimer ?? 0) - dt);
+                if (m.gilFeastTimer <= 0) {
+                  m.gilFeastState = 'eating';
+                  m.gilFeastTimer = 2.45;
+                  m.gilChompPhase = 0;
+                  m.gilPeelTimer = 0.08;
+                  addPopup(sim, m.x, m.y - m.radius - 16, 'OM NOM NOM!! +50% HP!', '#34D399');
+                  addSplashRing(sim, m.x, m.y, '#34D399', 54);
+                }
+              } else if (feastState === 'eating') {
+                // Funny upset chewing animation + flying yellow peels + smooth +50% max HP heal!
+                m.gilChompPhase = (m.gilChompPhase ?? 0) + dt * 1.5;
+                m.gilFeastTimer = Math.max(0, (m.gilFeastTimer ?? 0) - dt);
+
+                const totalHeal = getGilFeastHealAmount(m.maxHp);
+                const tickHeal = Math.min(
+                  m.gilHealRemaining ?? 0,
+                  Math.max(1, Math.ceil((totalHeal / 2.2) * dt))
+                );
+                if (tickHeal > 0) {
+                  m.hp = Math.min(m.maxHp, m.hp + tickHeal);
+                  m.gilHealRemaining = Math.max(0, (m.gilHealRemaining ?? 0) - tickHeal);
+                }
+
+                // Tossing yellow banana peels & comic chewing popups while grumpily eating!
+                m.gilPeelTimer = (m.gilPeelTimer ?? 0) - dt;
+                if (m.gilPeelTimer <= 0) {
+                  m.gilPeelTimer = 0.24;
+                  addBurstParticles(
+                    sim,
+                    m.x + (Math.random() - 0.5) * 34 * s,
+                    m.y + 12 * s,
+                    5,
+                    ['#FACC15', '#FEF08A', '#34D399'],
+                    'peel',
+                    1.05
+                  );
+                  if (Math.random() < 0.52) {
+                    const chompQuips = ['OM NOM NOM!', 'GRR... YUM!', '*CHOMP*', '+HP!!'];
+                    addPopup(
+                      sim,
+                      m.x + (Math.random() - 0.5) * 90,
+                      m.y - 18 + (Math.random() - 0.5) * 30,
+                      chompQuips[Math.floor(Math.random() * chompQuips.length)],
+                      Math.random() < 0.5 ? '#6EE7B7' : '#FDE047'
+                    );
+                  }
+                }
+
+                // Still snatch any bananas shot at him while eating!
+                const eatReach = m.radius + 76 * s;
+                for (let bi = sim.bananas.length - 1; bi >= 0; bi--) {
+                  const b = sim.bananas[bi];
+                  const dx = b.x - m.x;
+                  const dy = b.y - m.y;
+                  if (dx * dx + dy * dy <= eatReach * eatReach) {
+                    sim.bananas.splice(bi, 1);
+                    addBurstParticles(sim, b.x, b.y, 5, ['#FACC15', '#34D399'], 'peel', 0.8);
+                  }
+                }
+
+                if (m.gilFeastTimer <= 0) {
+                  // Ensure exact +50% max HP heal finishes cleanly
+                  if ((m.gilHealRemaining ?? 0) > 0) {
+                    m.hp = Math.min(m.maxHp, m.hp + (m.gilHealRemaining ?? 0));
+                    m.gilHealRemaining = 0;
+                  }
+                  m.gilFeastState = 'retracting';
+                  m.gilFeastTimer = 0.34;
+                  addSplashRing(sim, m.x, m.y, '#10B981', 64);
+                  addPopup(sim, m.x, m.y - m.radius - 14, 'FULL BELLY!! +50% HP!', '#34D399');
+                }
+              } else if (feastState === 'retracting') {
+                m.gilFeastProgress = Math.max(0, (m.gilFeastProgress ?? 0) - dt / 0.34);
+                if (m.gilFeastProgress <= 0) {
+                  m.gilFeastState = 'idle';
+                  m.attackCooldown = 0.55;
+                  m.specialCooldown = 2.6;
+                }
+              }
+            } else {
+              const speedMult =
+                (mood === 'angry' ? 1.66 : mood === 'mad' ? 1.42 : mood === 'upset' ? 1.22 : 1.1) *
+                (isMut ? 1.15 : 1.0);
+              if ((m.specialChargeTimer ?? 0) <= 0) {
+                m.x += m.vx * speedMult * dt;
+                if (m.x < marginX) {
+                  m.x = marginX;
+                  m.vx = Math.abs(m.vx);
+                } else if (m.x > W - marginX) {
+                  m.x = W - marginX;
+                  m.vx = -Math.abs(m.vx);
+                }
+              }
+              m.y = targetY + Math.sin(sim.elapsed * 2.6) * 11;
+
+              // Emit rising comic steam puffs from both ears when Mad/Angry (or eldritch mist when Mutated)
+              if (mood === 'mad' || mood === 'angry' || isMut) {
+                m.steamTimer = (m.steamTimer ?? 0) - dt;
+                if (m.steamTimer <= 0) {
+                  m.steamTimer = mood === 'angry' ? 0.09 : 0.2;
                   for (const dir of [-1, 1]) {
                     if (sim.particles.length < 230) {
                       sim.particles.push({
-                        x: m.x + dir * 47,
-                        y: m.y - 4 + (Math.random() - 0.5) * 6,
+                        x: m.x + dir * 47 * s,
+                        y: m.y - 4 * s + (Math.random() - 0.5) * 6,
                         vx: dir * (42 + Math.random() * 34),
                         vy: -(38 + Math.random() * 34),
                         life: 0.45 + Math.random() * 0.22,
                         maxLife: 0.65,
-                        size: mood === 'angry' ? 7 + Math.random() * 4 : 4.5 + Math.random() * 3,
-                        color: mood === 'angry' ? 'rgba(248, 250, 252, 0.85)' : 'rgba(226, 232, 240, 0.65)',
+                        size: (mood === 'angry' ? 7 + Math.random() * 4 : 4.5 + Math.random() * 3) * s,
+                        color: isMut
+                          ? 'rgba(192, 132, 252, 0.78)'
+                          : mood === 'angry'
+                          ? 'rgba(248, 250, 252, 0.85)'
+                          : 'rgba(226, 232, 240, 0.65)',
                         shape: 'circle',
                         angle: 0,
                         spin: 0,
@@ -2910,44 +4556,165 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                 }
               }
 
-              m.attackCooldown -= dt;
-              if (m.attackCooldown <= 0) {
-                m.attackCooldown = mood === 'angry' ? 1.05 : mood === 'mad' ? 1.28 : 1.62;
-                const spread = enraged ? [-68, 0, 68] : [-44, 44];
-                for (const sx of spread) {
-                  sim.hazards.push({
-                    x: m.x + sx * 0.35,
-                    y: m.y + 42,
-                    vx: sx,
-                    vy: mood === 'angry' ? 232 : mood === 'mad' ? 210 : 185,
-                    radius: 9,
-                    pulse: Math.random() * 3,
-                    variant: 'ink',
+              // Follow-up shifted Ink Tsunami wall when Mad/Angry (or Upset+ when Mutated)!
+              if ((m.specialSecondWaveTimer ?? 0) > 0) {
+                m.specialSecondWaveTimer = Math.max(0, (m.specialSecondWaveTimer ?? 0) - dt);
+                if (m.specialSecondWaveTimer <= 0) {
+                  const secondGap = m.specialSecondGapX ?? pickReachableSafeGapX(ship.x, W, Math.random());
+                  const wall2 = getBossCurtainSpecs({
+                    arenaW: W,
+                    spawnY: m.y + 34,
+                    gapCenterX: secondGap,
+                    gapWidth: isMut ? 106 : 114,
+                    speedY: isMut ? 300 : 276,
+                    spacing: isMut ? 41 : 45,
                   });
+                  for (const b of wall2) {
+                    sim.hazards.push({
+                      x: b.x,
+                      y: b.y,
+                      vx: b.vx,
+                      vy: b.vy,
+                      radius: b.radius,
+                      pulse: Math.random() * 3,
+                      variant: 'ink',
+                    });
+                  }
+                  addSplashRing(sim, m.x, m.y, '#E879F9', 56);
                 }
               }
 
-              if (m.hp <= m.maxHp * 0.65) {
+              // BOSS GIL Special Move — INK TSUNAMI (Near-full-arena ink wall with tight safe gap!)
+              if ((m.specialChargeTimer ?? 0) > 0) {
+                m.specialChargeTimer = Math.max(0, (m.specialChargeTimer ?? 0) - dt);
+                if (m.specialChargeTimer <= 0) {
+                  const gapX = m.specialGapX ?? W / 2;
+                  const gapW = m.specialGapWidth ?? (isMut ? 104 : 110);
+                  const wall = getBossCurtainSpecs({
+                    arenaW: W,
+                    spawnY: m.y + 34,
+                    gapCenterX: gapX,
+                    gapWidth: gapW,
+                    speedY:
+                      (mood === 'angry' ? 290 : mood === 'mad' ? 272 : 254) + (isMut ? 26 : 0),
+                    spacing: isMut ? 41 : 45,
+                  });
+                  for (const b of wall) {
+                    sim.hazards.push({
+                      x: b.x,
+                      y: b.y,
+                      vx: b.vx,
+                      vy: b.vy,
+                      radius: b.radius,
+                      pulse: Math.random() * 3,
+                      variant: 'ink',
+                    });
+                  }
+                  sim.shakeTime = 0.2;
+                  addSplashRing(sim, m.x, m.y, isMut ? '#34D399' : '#C084FC', 60);
+                  m.specialCooldown = (mood === 'angry' ? 3.8 : 4.8) * (isMut ? 0.88 : 1.0);
+                  if (enraged || (isMut && mood !== 'smile')) {
+                    m.specialSecondGapX = pickReachableSafeGapX(gapX, W, Math.random());
+                    m.specialSecondWaveTimer = isMut ? 0.68 : 0.72;
+                  }
+                }
+              } else {
+                m.specialCooldown = (m.specialCooldown ?? 4.6) - dt;
+                if (m.specialCooldown <= 0) {
+                  m.specialGapX = pickReachableSafeGapX(ship.x, W, Math.random());
+                  m.specialGapWidth = isMut ? 104 : enraged ? 108 : 112;
+                  m.specialChargeTimer = isMut ? 0.66 : 0.7;
+                  addPopup(
+                    sim,
+                    m.x,
+                    m.y - m.radius - 12,
+                    isMut ? 'MUTATED INK TSUNAMI!' : 'INK TSUNAMI!',
+                    '#F0ABFC'
+                  );
+                }
+              }
+
+              // Heavy alternating wide ink fans (5-9 orbs) & aimed ink barrages (3-7 orbs)
+              if ((m.specialChargeTimer ?? 0) <= 0) {
+                m.attackCooldown -= dt;
+                if (m.attackCooldown <= 0) {
+                  m.barrageToggle = ((m.barrageToggle ?? 0) + 1) % 2;
+                  m.attackCooldown =
+                    (mood === 'angry' ? 0.74 : mood === 'mad' ? 0.9 : 1.1) * (isMut ? 0.86 : 1.0);
+
+                  if (m.barrageToggle === 0) {
+                    const spread = isMut
+                      ? mood === 'angry'
+                        ? [-224, -168, -112, -56, 0, 56, 112, 168, 224]
+                        : [-180, -120, -60, 0, 60, 120, 180]
+                      : mood === 'angry'
+                      ? [-180, -120, -60, 0, 60, 120, 180]
+                      : enraged
+                      ? [-156, -104, -52, 0, 52, 104, 156]
+                      : [-130, -65, 0, 65, 130];
+                    for (const sx of spread) {
+                      sim.hazards.push({
+                        x: m.x + sx * 0.22,
+                        y: m.y + 42 * s,
+                        vx: sx,
+                        vy: (mood === 'angry' ? 278 : mood === 'mad' ? 258 : 234) + (isMut ? 26 : 0),
+                        radius: 9.5,
+                        pulse: Math.random() * 3,
+                        variant: 'ink',
+                      });
+                    }
+                  } else {
+                    const dx = ship.x - m.x;
+                    const dy = Math.max(80, ship.y - (m.y + 34));
+                    const dist = Math.hypot(dx, dy) || 1;
+                    const speed = (mood === 'angry' ? 304 : mood === 'mad' ? 284 : 262) + (isMut ? 26 : 0);
+                    const baseVx = (dx / dist) * speed;
+                    const baseVy = (dy / dist) * speed;
+                    const offsets = isMut
+                      ? enraged
+                        ? [-135, -90, -45, 0, 45, 90, 135]
+                        : [-104, -52, 0, 52, 104]
+                      : enraged
+                      ? [-104, -52, 0, 52, 104]
+                      : [-60, 0, 60];
+                    for (const ox of offsets) {
+                      sim.hazards.push({
+                        x: m.x + ox * 0.26,
+                        y: m.y + 42 * s,
+                        vx: baseVx + ox,
+                        vy: baseVy,
+                        radius: 9.5,
+                        pulse: Math.random() * 3,
+                        variant: 'ink',
+                      });
+                    }
+                  }
+                }
+              }
+
+              if (m.hp <= m.maxHp * (isMut ? 0.85 : 0.75)) {
                 m.spawnCooldown -= dt;
-                if (m.spawnCooldown <= 0 && sim.monsters.length < 5) {
-                  m.spawnCooldown = mood === 'angry' ? 4.2 : 5.8;
-                  for (const offset of [-64, 64]) {
+                if (m.spawnCooldown <= 0 && sim.monsters.length < (isMut ? 7 : 6)) {
+                  m.spawnCooldown = (mood === 'angry' ? 3.3 : 4.4) * (isMut ? 0.88 : 1.0);
+                  const offsets = isMut ? [-110, -36, 36, 110] : [-88, 0, 88];
+                  for (const offset of offsets) {
                     const mx = Math.max(70, Math.min(W - 70, m.x + offset));
                     newMinions.push({
                       id: sim.nextEntityId++,
                       kind: 'mini',
+                      mutatedTint: isMut,
                       x: mx,
-                      y: m.y + 34,
+                      y: m.y + 34 * s,
                       baseX: mx,
                       vx: 0,
-                      vy: 66,
-                      swayAmp: 46,
-                      swayFreq: 2.6,
+                      vy: isMut ? 92 : 78,
+                      swayAmp: 52,
+                      swayFreq: 2.9,
                       phase: Math.random() * Math.PI * 2,
-                      hp: 1,
-                      maxHp: 1,
+                      hp: isMut ? 2 : 1,
+                      maxHp: isMut ? 2 : 1,
                       radius: 16,
-                      points: 75,
+                      points: isMut ? 105 : 75,
                       hitFlash: 0,
                       attackCooldown: 99,
                       spawnCooldown: 99,
@@ -2958,9 +4725,32 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             }
           }
         } else {
+          // Regular endurance stage sea monsters (with deeper-stage bio-spit attacks)
           m.y += m.vy * dt;
           m.x = m.baseX + Math.sin(sim.elapsed * m.swayFreq + m.phase) * m.swayAmp;
           m.x = Math.max(m.radius + 14, Math.min(W - m.radius - 14, m.x));
+
+          if (m.attackCooldown < 90) {
+            m.attackCooldown -= dt;
+            if (m.attackCooldown <= 0) {
+              if (m.y > 28 && m.y < H * 0.58 && sim.hazards.length < 24) {
+                const dx = ship.x - m.x;
+                const dy = Math.max(70, ship.y - m.y);
+                const dist = Math.hypot(dx, dy) || 1;
+                const spd = m.mutatedTint ? 270 : 235;
+                sim.hazards.push({
+                  x: m.x,
+                  y: m.y + m.radius * 0.55,
+                  vx: (dx / dist) * spd,
+                  vy: (dy / dist) * spd,
+                  radius: 7.8,
+                  pulse: Math.random() * 3,
+                  variant: 'spit',
+                });
+              }
+              m.attackCooldown = (m.mutatedTint ? 2.0 : 2.75) + Math.random() * 1.25;
+            }
+          }
         }
 
         // Banana hit checks
@@ -2974,6 +4764,34 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             if ((m.splitInvuln ?? 0) > 0) {
               continue;
             }
+
+            // Boss Dewa <= 50% HP Super Power: chance to catch the ship's banana and hurl it straight back!
+            if (
+              m.kind === 'boss' &&
+              m.bossId === 'dewa' &&
+              (m.shieldActiveTimer ?? 0) <= 0 &&
+              (m.dewaCatchState ?? 'idle') === 'idle' &&
+              shouldDewaCatchBanana({
+                hp: m.hp,
+                maxHp: m.maxHp,
+                isMutated: Boolean(m.isMutated),
+                cooldown: m.dewaCounterCooldown ?? 0,
+                roll: m.dewaForceCatch ? 0 : Math.random(),
+              })
+            ) {
+              sim.bananas.splice(bi, 1);
+              m.dewaCatchState = 'catching';
+              m.dewaCatchSide = b.x < m.x ? -1 : 1;
+              m.dewaCatchTimer = 0.24;
+              m.dewaCatchProgress = 1;
+              m.dewaCounterCooldown = m.isMutated ? 0.72 : 0.9;
+              m.dewaForceCatch = false;
+              addBurstParticles(sim, b.x, b.y, 10, ['#FACC15', '#FB7185', '#FFFFFF'], 'circle', 1.0);
+              addSplashRing(sim, b.x, b.y, '#FACC15', 28);
+              addPopup(sim, b.x, b.y - 12, 'CAUGHT IT!', '#FDE047');
+              continue;
+            }
+
             sim.bananas.splice(bi, 1);
             if (applyMonsterHit(sim, m, i, 1, b.x, b.y, newMinions)) {
               destroyed = true;
@@ -3012,14 +4830,27 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         sim.monsters.push(...newMinions);
       }
 
-      // Wave progression when all monsters cleared
-      if (sim.monsters.length === 0 && sim.victoryDelay <= 0) {
+      // Endurance sub-wave reinforcements flow in as the current swarm thins out
+      if (sim.pendingReinforcements.length > 0 && sim.monsters.length <= 4 && sim.victoryDelay <= 0) {
+        const nextBatch = sim.pendingReinforcements.shift();
+        if (nextBatch && nextBatch.length > 0) {
+          sim.monsters.push(...nextBatch);
+        }
+      }
+
+      // Stage progression + Auto-Save when all monsters & reinforcements cleared
+      if (sim.monsters.length === 0 && sim.pendingReinforcements.length === 0 && sim.victoryDelay <= 0) {
         if (sim.wave < MAX_WAVES) {
           sim.waveClearDelay += dt;
           if (sim.waveClearDelay >= 0.75) {
             sim.waveClearDelay = 0;
             sim.wave += 1;
             spawnWaveEntities(sim, sim.wave);
+            const saved = writeSavedVoyage(sim);
+            if (saved) {
+              setSavedRun(saved);
+            }
+            sim.saveToastTimer = 2.0;
           }
         }
       }
@@ -3056,95 +4887,197 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     rafRef.current = window.requestAnimationFrame(tick);
   }, [drawCurrentFrame, stepSimulation, stopLoop, syncHudFromSim]);
 
-  const startNewRound = useCallback(() => {
-    blurActiveElement();
-    const best = readBestScore();
-    const { w, h } = measureStage();
-    const fresh = createInitialSim(best, w, h);
-    let initialWave = 1;
-    let initialSplit = 0;
-    try {
-      const qs = new URLSearchParams(window.location.search);
-      const waveParam = qs.get('bananaWave');
-      const parsedWave = waveParam ? parseInt(waveParam, 10) : 1;
-      if (Number.isFinite(parsedWave) && parsedWave >= 1 && parsedWave <= MAX_WAVES) {
-        initialWave = parsedWave;
+  const startNewRound = useCallback(
+    (clearSaveFirst = false) => {
+      blurActiveElement();
+      if (clearSaveFirst) {
+        clearSavedVoyage();
+        setSavedRun(null);
       }
-      const weaponParam = qs.get('bananaWeapon');
-      if (weaponParam === 'twin') {
-        fresh.ship.loadout.spreadLevel = 1;
-      } else if (weaponParam === 'laser') {
-        fresh.ship.loadout.laserLevel = 1;
+      const best = readBestScore();
+      const { w, h } = measureStage();
+      const fresh = createInitialSim(best, w, h);
+      let initialWave = 1;
+      let initialSplit = 0;
+      let forceIris = false;
+      try {
+        const qs = new URLSearchParams(window.location.search);
+        const waveParam = qs.get('bananaWave');
+        const parsedWave = waveParam ? parseInt(waveParam, 10) : 1;
+        if (Number.isFinite(parsedWave) && parsedWave >= 1 && parsedWave <= MAX_WAVES) {
+          initialWave = parsedWave;
+        }
+        const weaponParam = qs.get('bananaWeapon');
+        if (weaponParam === 'twin') {
+          fresh.ship.loadout.spreadLevel = 1;
+        } else if (weaponParam === 'laser') {
+          fresh.ship.loadout.laserLevel = 1;
+        }
+        const spreadParam = qs.get('bananaSpread');
+        const parsedSpread = spreadParam ? parseInt(spreadParam, 10) : -1;
+        if (parsedSpread === 1 || parsedSpread === 2) {
+          fresh.ship.loadout.spreadLevel = parsedSpread as SpreadLevel;
+        }
+        const laserParam = qs.get('bananaLaser');
+        const parsedLaser = laserParam ? parseInt(laserParam, 10) : -1;
+        if (parsedLaser === 1 || parsedLaser === 2) {
+          fresh.ship.loadout.laserLevel = parsedLaser as LaserLevel;
+        }
+        const hullParam = qs.get('bananaHull');
+        const parsedHull = hullParam ? parseInt(hullParam, 10) : -1;
+        if (Number.isFinite(parsedHull) && parsedHull >= 1 && parsedHull <= MAX_HULL) {
+          fresh.hull = parsedHull;
+        }
+        const splitParam = qs.get('bananaSplit');
+        const parsedSplit = splitParam ? parseInt(splitParam, 10) : 0;
+        if (parsedSplit === 1 || parsedSplit === 2) {
+          initialSplit = parsedSplit;
+        }
+        forceIris = qs.get('bananaIris') === '1';
+        const dropParam = qs.get('bananaDrop');
+        if (dropParam === 'twin' || dropParam === 'laser' || dropParam === 'heal') {
+          fresh.powerUps.push({
+            id: fresh.nextEntityId++,
+            x: w * 0.62,
+            y: h * 0.48,
+            baseX: w * 0.62,
+            vy: 42,
+            phase: 0,
+            kind: dropParam,
+            radius: 17,
+          });
+        }
+      } catch {
+        initialWave = 1;
       }
-      const spreadParam = qs.get('bananaSpread');
-      const parsedSpread = spreadParam ? parseInt(spreadParam, 10) : -1;
-      if (parsedSpread === 1 || parsedSpread === 2) {
-        fresh.ship.loadout.spreadLevel = parsedSpread as SpreadLevel;
+      let initialBossHp: number | null = null;
+      try {
+        const qs = new URLSearchParams(window.location.search);
+        const bossHpParam = qs.get('bananaBossHp');
+        const parsedBossHp = bossHpParam ? parseInt(bossHpParam, 10) : NaN;
+        if (Number.isFinite(parsedBossHp) && parsedBossHp >= 1) {
+          initialBossHp = parsedBossHp;
+        }
+      } catch {
+        initialBossHp = null;
       }
-      const laserParam = qs.get('bananaLaser');
-      const parsedLaser = laserParam ? parseInt(laserParam, 10) : -1;
-      if (parsedLaser === 1 || parsedLaser === 2) {
-        fresh.ship.loadout.laserLevel = parsedLaser as LaserLevel;
+      fresh.wave = initialWave;
+      spawnWaveEntities(fresh, initialWave);
+      if (initialBossHp !== null) {
+        for (const m of fresh.monsters) {
+          if (m.kind === 'boss') {
+            m.hp = Math.min(m.maxHp, initialBossHp);
+          }
+        }
       }
-      const hullParam = qs.get('bananaHull');
-      const parsedHull = hullParam ? parseInt(hullParam, 10) : -1;
-      if (Number.isFinite(parsedHull) && parsedHull >= 1 && parsedHull <= MAX_HULL) {
-        fresh.hull = parsedHull;
+      let forceGilFeast = false;
+      let forceDewaCounter = false;
+      try {
+        const qs = new URLSearchParams(window.location.search);
+        forceGilFeast = qs.get('bananaGilFeast') === '1';
+        forceDewaCounter = qs.get('bananaDewaCounter') === '1';
+      } catch {
+        forceGilFeast = false;
+        forceDewaCounter = false;
       }
-      const splitParam = qs.get('bananaSplit');
-      const parsedSplit = splitParam ? parseInt(splitParam, 10) : 0;
-      if (parsedSplit === 1 || parsedSplit === 2) {
-        initialSplit = parsedSplit;
+      if (forceIris) {
+        for (const m of fresh.monsters) {
+          if (m.kind === 'boss' && m.bossId === 'graffi') {
+            m.y = 166;
+            m.handCooldown = 0.08;
+            m.specialCooldown = 9.0;
+            fresh.waveBannerTimer = 0;
+          }
+        }
       }
-      const dropParam = qs.get('bananaDrop');
-      if (dropParam === 'twin' || dropParam === 'laser' || dropParam === 'heal') {
-        fresh.powerUps.push({
-          id: fresh.nextEntityId++,
-          x: w * 0.62,
-          y: h * 0.48,
-          baseX: w * 0.62,
-          vy: 42,
-          phase: 0,
-          kind: dropParam,
-          radius: 17,
+      if (forceGilFeast) {
+        for (const m of fresh.monsters) {
+          if (m.kind === 'boss' && m.bossId === 'gil') {
+            m.y = 166;
+            m.hp = Math.floor(m.maxHp * 0.2);
+            m.gilFeastUsed = true;
+            m.gilFeastState = 'eating';
+            m.gilFeastProgress = 1;
+            m.gilFeastTimer = 2.6;
+            m.gilHealRemaining = getGilFeastHealAmount(m.maxHp);
+            m.gilChompPhase = 0.4;
+            m.gilPeelTimer = 0.05;
+            fresh.waveBannerTimer = 0;
+          }
+        }
+      }
+      if (forceDewaCounter) {
+        for (const m of fresh.monsters) {
+          if (m.kind === 'boss' && m.bossId === 'dewa') {
+            m.y = 168;
+            m.hp = Math.floor(m.maxHp * 0.48);
+            m.dewaForceCatch = true;
+            m.dewaCounterCooldown = 0;
+            m.specialCooldown = 9.0;
+            m.swoopCooldown = 9.0;
+            m.shieldCooldown = 9.0;
+            fresh.waveBannerTimer = 0;
+          }
+        }
+      }
+      if ((initialWave === 30 || initialWave === 60) && initialSplit > 0) {
+        const isMutSplit = initialWave === 60;
+        const tier1Specs = getDewaSplitChildren({
+          x: w / 2,
+          y: 170,
+          splitTier: 0,
+          arenaW: w,
+          arenaH: h,
+          isMutated: isMutSplit,
         });
+        if (initialSplit === 1) {
+          fresh.monsters = tier1Specs.map((spec) => createDewaCloneMonster(fresh, spec));
+          fresh.waveBannerTimer = 0;
+        } else {
+          const tier2Specs = tier1Specs.flatMap((parent) =>
+            getDewaSplitChildren({
+              x: parent.x,
+              y: parent.y,
+              splitTier: 1,
+              arenaW: w,
+              arenaH: h,
+              isMutated: isMutSplit,
+            })
+          );
+          fresh.monsters = tier2Specs.map((spec) => createDewaCloneMonster(fresh, spec));
+          fresh.waveBannerTimer = 0;
+        }
       }
-    } catch {
-      initialWave = 1;
-    }
-    fresh.wave = initialWave;
-    spawnWaveEntities(fresh, initialWave);
-    if (initialWave === 6 && initialSplit > 0) {
-      // Optional verification setup to inspect Tier 1 (2x40 HP) or Tier 2 (4x22 HP) Kraken splits
-      const tier1Specs = getDewaSplitChildren({
-        x: w / 2,
-        y: 170,
-        splitTier: 0,
-        arenaW: w,
-        arenaH: h,
-      });
-      if (initialSplit === 1) {
-        fresh.monsters = tier1Specs.map((spec) => createDewaCloneMonster(fresh, spec));
-        fresh.waveBannerTimer = 0;
-      } else {
-        const tier2Specs = tier1Specs.flatMap((parent) =>
-          getDewaSplitChildren({
-            x: parent.x,
-            y: parent.y,
-            splitTier: 1,
-            arenaW: w,
-            arenaH: h,
-          })
-        );
-        fresh.monsters = tier2Specs.map((spec) => createDewaCloneMonster(fresh, spec));
-        fresh.waveBannerTimer = 0;
-      }
-    }
-    simRef.current = fresh;
-    syncHudFromSim(fresh);
-    drawCurrentFrame();
-    startLoop();
-  }, [drawCurrentFrame, measureStage, startLoop, syncHudFromSim]);
+      simRef.current = fresh;
+      syncHudFromSim(fresh);
+      drawCurrentFrame();
+      startLoop();
+    },
+    [drawCurrentFrame, measureStage, startLoop, syncHudFromSim]
+  );
+
+  const continueSavedRound = useCallback(
+    (snapshot: BananaSaveSnapshot) => {
+      blurActiveElement();
+      const best = Math.max(readBestScore(), snapshot.score);
+      const { w, h } = measureStage();
+      const resumed = createInitialSim(best, w, h);
+      resumed.wave = snapshot.wave;
+      resumed.score = snapshot.score;
+      resumed.hull = Math.max(1, Math.min(MAX_HULL, snapshot.hull));
+      resumed.maxHull = MAX_HULL;
+      resumed.ship.loadout = { ...snapshot.loadout };
+      resumed.monstersDefeated = snapshot.monstersDefeated;
+      resumed.status = 'PLAYING';
+      spawnWaveEntities(resumed, snapshot.wave);
+      resumed.saveToastTimer = 1.6;
+      simRef.current = resumed;
+      syncHudFromSim(resumed);
+      drawCurrentFrame();
+      startLoop();
+    },
+    [drawCurrentFrame, measureStage, startLoop, syncHudFromSim]
+  );
 
   const handleResume = useCallback(() => {
     const sim = simRef.current;
@@ -3156,6 +5089,20 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     startLoop();
   }, [clearInputs, startLoop, syncHudFromSim]);
 
+  const handleSaveAndExit = useCallback(() => {
+    const sim = simRef.current;
+    if (sim && (sim.status === 'PLAYING' || sim.status === 'PAUSED') && sim.hull > 0) {
+      const saved = writeSavedVoyage(sim);
+      if (saved) {
+        setSavedRun(saved);
+      }
+    }
+    stopLoop();
+    clearInputs();
+    simRef.current = null;
+    onClose();
+  }, [clearInputs, onClose, stopLoop]);
+
   const handleImmediateExit = useCallback(() => {
     stopLoop();
     clearInputs();
@@ -3163,17 +5110,26 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     onClose();
   }, [clearInputs, onClose, stopLoop]);
 
-  // Preload & pre-bake centered face-only cutouts with thick white edges for Boss Gil & Boss Dewa
+  // Preload & pre-bake centered face-only cutouts for all 12 boss expressions + Iris Eye Art stamps
   useEffect(() => {
     if (!open) return;
     let active = true;
+
+    if (irisStampsRef.current.length === 0) {
+      irisStampsRef.current = createIrisEyeStamps();
+    }
 
     const entries: Array<[keyof BossSpriteSet, string]> = [
       ['smile', bossGilSmileUrl],
       ['upset', bossGilUpsetUrl],
       ['mad', bossGilMadUrl],
       ['angry', bossGilAngryUrl],
-      ['dewaSerious', bossDewaSeriousUrl],
+      ['graffiSmile', bossGraffiSmileUrl],
+      ['graffiUpset', bossGraffiUpsetUrl],
+      ['graffiMad', bossGraffiMadUrl],
+      ['graffiAngry', bossGraffiAngryUrl],
+      ['dewaSmile', bossDewaSmileUrl],
+      ['dewaUpset', bossDewaUpsetUrl],
       ['dewaMad', bossDewaMadUrl],
       ['dewaAngry', bossDewaAngryUrl],
       ['fallback', '/gil-portrait.jpg'],
@@ -3196,7 +5152,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     };
   }, [drawCurrentFrame, open]);
 
-  // Lifecycle: Initialize when opened, observe stage resizes, guaranteed teardown on close/unmount
+  // Lifecycle: Initialize when opened (show Continue Saved Voyage prompt if a saved run exists), observe stage resizes
   useEffect(() => {
     if (!open) {
       stopLoop();
@@ -3204,7 +5160,33 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       return;
     }
 
-    startNewRound();
+    let hasExplicitWave = false;
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      hasExplicitWave = qs.has('bananaWave');
+    } catch {
+      hasExplicitWave = false;
+    }
+
+    const existingSave = !hasExplicitWave ? readSavedVoyage() : null;
+    if (existingSave) {
+      setSavedRun(existingSave);
+      const best = Math.max(readBestScore(), existingSave.score);
+      const { w, h } = measureStage();
+      const preview = createInitialSim(best, w, h);
+      preview.status = 'RESUME_PROMPT';
+      preview.wave = existingSave.wave;
+      preview.score = existingSave.score;
+      preview.hull = existingSave.hull;
+      preview.ship.loadout = { ...existingSave.loadout };
+      preview.monstersDefeated = existingSave.monstersDefeated;
+      preview.waveBannerTimer = 0;
+      simRef.current = preview;
+      syncHudFromSim(preview);
+      drawCurrentFrame();
+    } else {
+      startNewRound(false);
+    }
 
     const stage = stageRef.current;
     let observer: ResizeObserver | null = null;
@@ -3233,7 +5215,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
       stopLoop();
       simRef.current = null;
     };
-  }, [drawCurrentFrame, measureStage, open, startNewRound, stopLoop]);
+  }, [drawCurrentFrame, measureStage, open, startNewRound, stopLoop, syncHudFromSim]);
 
   // Focus-safe Window Keyboard & Blur Controller (Spacebar attack + A/D/Arrows + 2-Step Esc)
   useEffect(() => {
@@ -3370,18 +5352,34 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     sim.input.pointerFire = false;
   };
 
+  const activeBossCfg = getBossStageConfig(hud.wave);
   const waveStatusLabel =
-    hud.status === 'PAUSED'
-      ? `Wave ${hud.wave}/${MAX_WAVES} · PAUSED`
+    hud.status === 'RESUME_PROMPT'
+      ? `Saved · Stage ${hud.wave}/${MAX_WAVES}`
+      : hud.status === 'PAUSED'
+      ? `Stage ${hud.wave}/${MAX_WAVES} · PAUSED`
       : hud.status === 'VICTORY'
-      ? 'VICTORY'
+      ? 'VICTORY · 60/60'
       : hud.status === 'GAME_OVER'
-      ? `Wave ${hud.wave}/${MAX_WAVES} · SUNK`
-      : hud.wave === 6
-      ? `Wave 6/${MAX_WAVES} · BOSS DEWA`
-      : hud.wave === 5
-      ? `Wave 5/${MAX_WAVES} · BOSS GIL`
-      : `Wave ${hud.wave} / ${MAX_WAVES}`;
+      ? `Stage ${hud.wave}/${MAX_WAVES} · SUNK`
+      : activeBossCfg
+      ? `Stage ${hud.wave}/${MAX_WAVES} · ${activeBossCfg.hudName}`
+      : `Stage ${hud.wave} / ${MAX_WAVES}`;
+
+  const canSaveNow = hud.status === 'PLAYING' || hud.status === 'PAUSED';
+  const savedTimeLabel = savedRun
+    ? (() => {
+        const d = new Date(savedRun.savedAt);
+        return Number.isNaN(d.getTime())
+          ? ''
+          : d.toLocaleString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            });
+      })()
+    : '';
 
   return (
     <div
@@ -3391,7 +5389,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     >
       {/* Slim Single-Row Translucent Top HUD Bar — docked directly along the app window top edge */}
       <div
-        className="px-3 py-1.5 border-b flex items-center justify-between gap-2.5 shrink-0 bg-[#071B30]/75 border-sky-300/20 overflow-x-auto"
+        className="px-3 py-1.5 border-b flex items-center justify-between gap-2 shrink-0 bg-[#071B30]/75 border-sky-300/20 overflow-x-auto"
         style={{
           color: '#F8FAFC',
         }}
@@ -3471,10 +5469,14 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                     ? '#34D399'
                     : hud.status === 'GAME_OVER'
                     ? '#F87171'
-                    : hud.wave === 6
+                    : activeBossCfg?.isMutated
+                    ? '#F0ABFC'
+                    : activeBossCfg?.bossId === 'dewa'
                     ? '#FB7185'
-                    : hud.wave === 5
+                    : activeBossCfg?.bossId === 'gil'
                     ? '#D8B4FE'
+                    : activeBossCfg?.bossId === 'graffi'
+                    ? '#FBBF24'
                     : '#F8FAFC',
               }}
             >
@@ -3521,16 +5523,29 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
           </div>
         </div>
 
-        {/* Close / Exit Button */}
-        <button
-          type="button"
-          onClick={handleImmediateExit}
-          className="h-[26px] px-2.5 rounded-[6px] border border-sky-200/25 bg-slate-900/60 hover:bg-slate-800/80 text-white text-[11.5px] font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
-          title="Exit Banana Broadside immediately (Esc twice)"
-        >
-          <X size={12} />
-          <span>Exit</span>
-        </button>
+        {/* Save & Exit Controls */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {canSaveNow && (
+            <button
+              type="button"
+              onClick={handleSaveAndExit}
+              className="h-[26px] px-2.5 rounded-[6px] border border-emerald-400/40 bg-emerald-950/60 hover:bg-emerald-900/75 text-emerald-200 text-[11.5px] font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+              title="Save current stage progress and return to LabTools"
+            >
+              <Save size={12} />
+              <span>Save</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleImmediateExit}
+            className="h-[26px] px-2.5 rounded-[6px] border border-sky-200/25 bg-slate-900/60 hover:bg-slate-800/80 text-white text-[11.5px] font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+            title="Exit Banana Broadside immediately (Esc twice)"
+          >
+            <X size={12} />
+            <span>Exit</span>
+          </button>
+        </div>
       </div>
 
       {/* Full-Window Translucent Ocean Playfield Over Blurred LabTools */}
@@ -3543,20 +5558,104 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
           className="block w-full h-full cursor-crosshair touch-none"
         />
 
+        {/* CONTINUE SAVED VOYAGE PROMPT */}
+        {hud.status === 'RESUME_PROMPT' && savedRun && (
+          <div className="absolute inset-0 bg-[#061526]/55 flex items-center justify-center p-4">
+            <div className="w-full max-w-[380px] rounded-[10px] border border-sky-300/30 bg-[#081C32]/94 px-6 py-5 text-center text-white shadow-2xl">
+              <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-emerald-300">
+                Saved Voyage Ready
+              </div>
+              <h2 className="mt-1 text-[22px] font-extrabold tracking-tight text-white">
+                Continue Stage {savedRun.wave} / {MAX_WAVES}
+              </h2>
+              <p className="mt-1 text-[12px] text-slate-300">
+                {getBossStageConfig(savedRun.wave)
+                  ? `Next encounter: ${getBossStageConfig(savedRun.wave)?.displayName}`
+                  : 'Pick up right where you left off in your 60-stage climb.'}
+              </p>
+
+              <div className="mt-4 grid grid-cols-2 gap-2.5 text-left rounded-[8px] border border-slate-700/80 bg-slate-900/70 p-3 text-[12px] tabular-nums">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-400">
+                    Stage
+                  </div>
+                  <div className="mt-0.5 font-mono text-[15px] font-extrabold text-sky-300">
+                    {savedRun.wave} / {MAX_WAVES}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-400">
+                    Score
+                  </div>
+                  <div className="mt-0.5 font-mono text-[15px] font-extrabold text-amber-300">
+                    {savedRun.score.toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-400">
+                    Weapon
+                  </div>
+                  <div className="mt-0.5 font-semibold text-[12.5px] text-cyan-200">
+                    {getLoadoutDisplayLabel(savedRun.loadout)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-400">
+                    Hull
+                  </div>
+                  <div className="mt-0.5 font-mono text-[13px] font-bold text-white">
+                    {savedRun.hull} / {savedRun.maxHull}
+                  </div>
+                </div>
+              </div>
+
+              {savedTimeLabel && (
+                <div className="mt-2 text-[11px] text-slate-400">
+                  Saved {savedTimeLabel}
+                </div>
+              )}
+
+              <div className="mt-4 flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => continueSavedRound(savedRun)}
+                  className="h-[36px] px-4 rounded-[7px] text-white text-[12.5px] font-semibold cursor-pointer inline-flex items-center gap-1.5 hover:opacity-95"
+                  style={{ backgroundColor: palette.accentBlue }}
+                >
+                  <Play size={13} />
+                  <span>Continue Stage {savedRun.wave}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startNewRound(true)}
+                  className="h-[36px] px-3.5 rounded-[7px] border border-slate-500/60 bg-slate-800/80 hover:bg-slate-700 text-slate-100 text-[12.5px] font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <RotateCcw size={13} />
+                  <span>New Run</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* PAUSED OVERLAY (1st Escape) */}
         {hud.status === 'PAUSED' && (
           <div className="absolute inset-0 bg-[#061526]/45 flex items-center justify-center p-4">
-            <div className="w-full max-w-[330px] rounded-[10px] border border-sky-300/30 bg-[#081C32]/90 px-6 py-5 text-center text-white shadow-2xl">
+            <div className="w-full max-w-[360px] rounded-[10px] border border-sky-300/30 bg-[#081C32]/92 px-6 py-5 text-center text-white shadow-2xl">
               <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-sky-300">
-                Wave {hud.wave} of {MAX_WAVES}
+                Stage {hud.wave} of {MAX_WAVES}
               </div>
               <h2 className="mt-1 text-[22px] font-extrabold tracking-tight">
                 Paused
               </h2>
               <p className="mt-1.5 text-[12.5px] text-slate-300">
-                Press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 font-mono text-[11px] text-amber-300">Esc</kbd> again to exit back to LabTools.
+                Save your progress to continue later, or press{' '}
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 font-mono text-[11px] text-amber-300">
+                  Esc
+                </kbd>{' '}
+                again to exit.
               </p>
-              <div className="mt-4 flex items-center justify-center gap-2.5">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
                   onClick={handleResume}
@@ -3568,8 +5667,16 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={handleSaveAndExit}
+                  className="h-[34px] px-3.5 rounded-[7px] border border-emerald-400/50 bg-emerald-900/70 hover:bg-emerald-800/80 text-emerald-100 text-[12.5px] font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Save size={13} />
+                  <span>Save &amp; Exit</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleImmediateExit}
-                  className="h-[34px] px-4 rounded-[7px] border border-slate-500/60 bg-slate-800/80 hover:bg-slate-700 text-slate-100 text-[12.5px] font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                  className="h-[34px] px-3.5 rounded-[7px] border border-slate-500/60 bg-slate-800/80 hover:bg-slate-700 text-slate-100 text-[12.5px] font-semibold cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <X size={13} />
                   <span>Exit</span>
@@ -3582,24 +5689,24 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         {/* GAME OVER & VICTORY OVERLAY */}
         {(hud.status === 'GAME_OVER' || hud.status === 'VICTORY') && (
           <div className="absolute inset-0 bg-[#061526]/50 flex items-center justify-center p-4">
-            <div className="w-full max-w-[370px] rounded-[10px] border border-sky-300/30 bg-[#081C32]/92 px-6 py-5 text-center text-white shadow-2xl">
+            <div className="w-full max-w-[380px] rounded-[10px] border border-sky-300/30 bg-[#081C32]/92 px-6 py-5 text-center text-white shadow-2xl">
               {hud.status === 'VICTORY' ? (
                 <>
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-emerald-300">
                     <Trophy size={13} />
-                    <span>All {MAX_WAVES} Waves Cleared</span>
+                    <span>All {MAX_WAVES} Stages Cleared</span>
                   </div>
                   <h2 className="mt-1 text-[24px] font-extrabold tracking-tight text-amber-300">
                     Victory
                   </h2>
                   <p className="mt-1 text-[12.5px] text-slate-300">
-                    You conquered BOSS GIL and the Kraken BOSS DEWA!
+                    You conquered GRAFFI STAR, BOSS GIL, BOSS DEWA, and all Mutated Bosses!
                   </p>
                 </>
               ) : (
                 <>
                   <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-rose-300">
-                    Hull Breached · Wave {hud.wave} / {MAX_WAVES}
+                    Hull Breached · Stage {hud.wave} / {MAX_WAVES}
                   </div>
                   <h2 className="mt-1 text-[24px] font-extrabold tracking-tight text-white">
                     Game Over
@@ -3642,7 +5749,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                 </div>
                 <div>
                   <div className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-400">
-                    {hud.status === 'VICTORY' ? 'Hull Bonus' : 'Wave Reached'}
+                    {hud.status === 'VICTORY' ? 'Hull Bonus' : 'Stage Reached'}
                   </div>
                   <div className="mt-0.5 font-mono text-[13.5px] font-semibold text-sky-300">
                     {hud.status === 'VICTORY'
@@ -3655,7 +5762,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
               <div className="mt-4 flex items-center justify-center gap-2.5">
                 <button
                   type="button"
-                  onClick={startNewRound}
+                  onClick={() => startNewRound(true)}
                   className="h-[35px] px-4 rounded-[7px] text-white text-[12.5px] font-semibold cursor-pointer inline-flex items-center gap-1.5 hover:opacity-95"
                   style={{ backgroundColor: palette.accentBlue }}
                 >
@@ -3684,7 +5791,9 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
           <strong className="text-white">Attack:</strong> Spacebar or Click
         </div>
         <div>
-          <strong className="text-white">Esc:</strong> Pause (press twice to exit)
+          <strong className="text-white">Auto-Saves Every Stage</strong>
+          <span className="mx-2 opacity-50">·</span>
+          <strong className="text-white">Esc:</strong> Pause / Save &amp; Exit
         </div>
       </div>
     </div>

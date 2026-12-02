@@ -36,6 +36,7 @@ import {
   sanitizePathToken,
   saveConfig,
 } from './lib/configEngine';
+import { getCabinOrderTileSizeLabel } from './lib/cabinOrderDisplay';
 import {
   VirtualPhotoAsset,
   generateBuiltInBorderPng,
@@ -3309,7 +3310,10 @@ export default function App() {
                         >
                           {order.FilePaths.length} photo
                           {order.FilePaths.length === 1 ? '' : 's'}
-                          {order.PrintSize ? ` • ${order.PrintSize}` : ''}
+                          {(() => {
+                            const sizeLabel = getCabinOrderTileSizeLabel(order);
+                            return sizeLabel ? ` • ${sizeLabel}` : '';
+                          })()}
                         </span>
                       </div>
                     );

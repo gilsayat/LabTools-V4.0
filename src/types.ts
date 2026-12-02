@@ -76,6 +76,7 @@ export interface CabinOrderInfo {
   OrderId: string;
   Cabin: string;
   PrintSize: string;
+  PrintName?: string;
   OrderType: string;
   Qty: number;
   SourcePath: string;

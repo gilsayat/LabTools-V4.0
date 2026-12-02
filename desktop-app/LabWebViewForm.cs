@@ -86,6 +86,7 @@ namespace LabTools
             public string OrderId { get; set; } = "";
             public string Cabin { get; set; } = "";
             public string PrintSize { get; set; } = "";
+            public string PrintName { get; set; } = "";
             public string OrderType { get; set; } = "Package";
             public int Qty { get; set; } = 1;
             public List<string> FilePaths { get; set; } = new List<string>();
@@ -377,7 +378,7 @@ namespace LabTools
             {
                 StartupFailed?.Invoke();
                 MessageBox.Show(
-                    "Microsoft Edge WebView2 Runtime is required to run LabTools v4.1.\n\nPlease install the Evergreen WebView2 Runtime and relaunch.",
+                    "Microsoft Edge WebView2 Runtime is required to run LabTools v4.92.\n\nPlease install the Evergreen WebView2 Runtime and relaunch.",
                     MainForm.AppTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
@@ -2766,6 +2767,7 @@ namespace LabTools
                 OrderId = inc.OrderId,
                 Cabin = inc.Cabin,
                 PrintSize = inc.PrintSize,
+                PrintName = inc.PrintName ?? "",
                 OrderType = string.IsNullOrWhiteSpace(inc.OrderType) ? "Package" : inc.OrderType,
                 Qty = Math.Max(1, inc.Qty),
                 SourcePath = inc.SourcePath,
@@ -2985,6 +2987,7 @@ namespace LabTools
                     OrderId = parsed.OrderId,
                     Cabin = parsed.Cabin,
                     PrintSize = parsed.PrintSize,
+                    PrintName = parsed.PrintName,
                     OrderType = string.IsNullOrWhiteSpace(parsed.OrderType) ? "Package" : parsed.OrderType,
                     Qty = Math.Max(1, parsed.Qty),
                     FilePaths = parsed.FilePaths ?? new List<string>(),

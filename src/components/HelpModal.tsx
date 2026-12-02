@@ -40,7 +40,7 @@ const GUIDE_SECTIONS: {
     icon: <RefreshCw size={14} />,
     points: [
       'Open Settings / Folders to confirm your Master Sync Folder (ActiveVoyage.txt), production folders, and Machine A–D hotfolders.',
-      'Click Sync All Folders to publish shared network paths across all office PCs (v3.92 & v4.1 compatible) without overwriting each workstation’s local Machine, USB Drive, HybridShip, or Theme.',
+      'Click Sync All Folders to publish shared network paths across all office PCs (v3.92 & v4.92 compatible) without overwriting each workstation’s local Machine, USB Drive, HybridShip, or Theme.',
       'Update the active Cruise/Voyage code at the start of a cruise inside Voyage Order History (Ctrl+H) — every synced workstation updates automatically.',
     ],
   },

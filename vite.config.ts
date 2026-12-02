@@ -42,7 +42,7 @@ export default defineConfig({
               id: '/',
               start_url: '/',
               scope: '/',
-              name: 'LabTools v4.1',
+              name: 'LabTools v4.92',
               short_name: 'LabTools',
               description:
                 'Portable Laboratory Workflow Automation System for cruise ship photo labs.',
@@ -72,6 +72,7 @@ export default defineConfig({
             },
             workbox: {
               globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
+              globIgnores: ['**/assets/aistudio/**'],
             },
           }),
         ]),

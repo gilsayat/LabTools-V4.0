@@ -221,7 +221,7 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
                 Lab Tools
               </span>
               <span className="text-[14.5px] font-bold tracking-[0.02em] text-sky-300">
-                v4.1
+                v4.92
               </span>
             </div>
             <div

@@ -79,7 +79,7 @@ namespace LabTools
     public static class MainForm
     {
         public const string Publisher = "Gil Sayat";
-        public const string AppTitle = "LabTools v4.1";
+        public const string AppTitle = "LabTools v4.92";
 
         public static readonly string[] DefaultMediaSizes = new string[]
         {
@@ -127,6 +127,7 @@ namespace LabTools
         public string OrderId { get; set; } = "";
         public string Cabin { get; set; } = "";
         public string PrintSize { get; set; } = "";
+        public string PrintName { get; set; } = "";
         public string OrderType { get; set; } = "";
         public int Qty { get; set; } = 1;
         public string SourcePath { get; set; } = "";
@@ -137,7 +138,11 @@ namespace LabTools
         {
             get
             {
-                string sizePart = string.IsNullOrEmpty(PrintSize) ? "" : " • " + PrintSize;
+                string displaySize = !string.IsNullOrEmpty(PrintName) &&
+                    PrintName.IndexOf("Digital", StringComparison.OrdinalIgnoreCase) >= 0
+                    ? "Digital"
+                    : PrintSize;
+                string sizePart = string.IsNullOrEmpty(displaySize) ? "" : " • " + displaySize;
                 return $"{FilePaths.Count} photo{(FilePaths.Count == 1 ? "" : "s")}{sizePart}";
             }
         }
@@ -178,6 +183,7 @@ namespace LabTools
         public static readonly Regex PhotoRegex = new Regex(@"\b([pP]\d{6,12}(?:\.[jJ][pP][eE]?[gG])?|[A-Za-z0-9_\-\.]+\.(?:jpe?g|png|tif|bmp))\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         public static readonly Regex CabinMatchRegex = new Regex(@"(?:ExtCabin|Cabin)\s*=\s*([0-9A-Za-z]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         public static readonly Regex SizeMatchRegex = new Regex(@"(?:Size|PrintName)\s*=\s*([^\r\n]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        public static readonly Regex PrintNameMatchRegex = new Regex(@"PrintName\s*=\s*([^\r\n]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         public static readonly Regex ExactPhotoRegex = new Regex(@"^[pP]\d{9}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         public static readonly Regex HtmlRowRegex = new Regex(@"<tr\b[^>]*>(.*?)</tr>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
         public static readonly Regex HtmlCellRegex = new Regex(@"<td\b[^>]*>(.*?)</td>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
@@ -583,6 +589,9 @@ namespace LabTools
 
             var sizeMatch = SizeMatchRegex.Match(fullText);
             if (sizeMatch.Success) info.PrintSize = sizeMatch.Groups[1].Value.Trim();
+
+            var printNameMatch = PrintNameMatchRegex.Match(fullText);
+            if (printNameMatch.Success) info.PrintName = printNameMatch.Groups[1].Value.Trim();
 
             var typeMatch = Regex.Match(fullText, @"OrderFirstName\s*=\s*([^\r\n]+)", RegexOptions.IgnoreCase);
             if (typeMatch.Success) info.OrderType = typeMatch.Groups[1].Value.Trim();

@@ -701,7 +701,7 @@ namespace LabTools
                     measureFmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
 
                     SizeF titleSize = g.MeasureString("Lab Tools", titleFont, PointF.Empty, measureFmt);
-                    SizeF verSize = g.MeasureString("v4.1", verFont, PointF.Empty, measureFmt);
+                    SizeF verSize = g.MeasureString("v4.92", verFont, PointF.Empty, measureFmt);
 
                     float titleLineH = titleFont.GetHeight(g);
                     float subLineH = subFont.GetHeight(g);
@@ -729,7 +729,7 @@ namespace LabTools
                     );
                     DrawShadowedTextAt(
                         g,
-                        "v4.1",
+                        "v4.92",
                         verFont,
                         Color.FromArgb(ClampAlpha(textAlpha * 255f), 125, 211, 252),
                         startX + titleSize.Width + gap,

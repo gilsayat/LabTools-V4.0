@@ -2,7 +2,19 @@ export type PowerUpKind = 'twin' | 'laser' | 'heal';
 export type SpreadLevel = 0 | 1 | 2;
 export type LaserLevel = 0 | 1 | 2;
 export type DewaSplitTier = 0 | 1 | 2;
-export type DewaMood = 'serious' | 'mad' | 'angry';
+export type BossId = 'graffi' | 'gil' | 'dewa';
+export type UnifiedBossMood = 'smile' | 'upset' | 'mad' | 'angry';
+
+export const MAX_STAGES = 60;
+export const MAX_HULL_DEFAULT = 5;
+export const BANANA_SAVE_STORAGE_KEY = 'labtools_banana_broadside_save_v1';
+export const BANANA_SAVE_VERSION = 1;
+
+// Stage 10, 20, 30 Standard Boss HP & Stage 40, 50, 60 Mutated Boss HP
+export const GRAFFI_MAX_HP = 520;
+export const MUTATED_GRAFFI_MAX_HP = 920;
+export const GIL_MAX_HP = 680;
+export const MUTATED_GIL_MAX_HP = 1150;
 
 export interface WeaponLoadout {
   spreadLevel: SpreadLevel;
@@ -13,6 +25,105 @@ export const DEFAULT_LOADOUT: WeaponLoadout = {
   spreadLevel: 0,
   laserLevel: 0,
 };
+
+export interface BossStageConfig {
+  wave: number;
+  bossId: BossId;
+  isMutated: boolean;
+  displayName: string;
+  hudName: string;
+  bannerText: string;
+  maxHp: number;
+  radius: number;
+  scale: number;
+  points: number;
+  accentColor: string;
+}
+
+export const BOSS_STAGE_CONFIGS: Record<number, BossStageConfig> = {
+  10: {
+    wave: 10,
+    bossId: 'graffi',
+    isMutated: false,
+    displayName: 'GRAFFI STAR',
+    hudName: 'GRAFFI STAR',
+    bannerText: 'STAGE 10 BOSS — GRAFFI STAR',
+    maxHp: GRAFFI_MAX_HP,
+    radius: 58,
+    scale: 1.0,
+    points: 2600,
+    accentColor: '#FBBF24',
+  },
+  20: {
+    wave: 20,
+    bossId: 'gil',
+    isMutated: false,
+    displayName: 'BOSS GIL',
+    hudName: 'BOSS GIL',
+    bannerText: 'STAGE 20 BOSS — BOSS GIL',
+    maxHp: GIL_MAX_HP,
+    radius: 56,
+    scale: 1.0,
+    points: 3200,
+    accentColor: '#D8B4FE',
+  },
+  30: {
+    wave: 30,
+    bossId: 'dewa',
+    isMutated: false,
+    displayName: 'BOSS DEWA',
+    hudName: 'BOSS DEWA',
+    bannerText: 'STAGE 30 BOSS — BOSS DEWA · THE KRAKEN',
+    maxHp: 540,
+    radius: 62,
+    scale: 1.0,
+    points: 2400,
+    accentColor: '#FB7185',
+  },
+  40: {
+    wave: 40,
+    bossId: 'graffi',
+    isMutated: true,
+    displayName: 'MUTATED GRAFFI STAR',
+    hudName: 'MUTATED GRAFFI STAR',
+    bannerText: 'STAGE 40 — MUTATED GRAFFI STAR',
+    maxHp: MUTATED_GRAFFI_MAX_HP,
+    radius: 74,
+    scale: 1.28,
+    points: 5400,
+    accentColor: '#F472B6',
+  },
+  50: {
+    wave: 50,
+    bossId: 'gil',
+    isMutated: true,
+    displayName: 'MUTATED BOSS GIL',
+    hudName: 'MUTATED BOSS GIL',
+    bannerText: 'STAGE 50 — MUTATED BOSS GIL',
+    maxHp: MUTATED_GIL_MAX_HP,
+    radius: 72,
+    scale: 1.28,
+    points: 6400,
+    accentColor: '#E879F9',
+  },
+  60: {
+    wave: 60,
+    bossId: 'dewa',
+    isMutated: true,
+    displayName: 'MUTATED BOSS DEWA',
+    hudName: 'MUTATED BOSS DEWA',
+    bannerText: 'FINAL STAGE 60 — MUTATED BOSS DEWA',
+    maxHp: 820,
+    radius: 76,
+    scale: 1.26,
+    points: 4500,
+    accentColor: '#FB7185',
+  },
+};
+
+export function getBossStageConfig(wave: number): BossStageConfig | null {
+  return BOSS_STAGE_CONFIGS[wave] ?? null;
+}
 
 export interface DewaTierConfig {
   tier: DewaSplitTier;
@@ -30,44 +141,88 @@ export interface DewaTierConfig {
 export const DEWA_SPLIT_TIERS: Record<DewaSplitTier, DewaTierConfig> = {
   0: {
     tier: 0,
-    hp: 75,
+    hp: 540,
     radius: 62,
     faceW: 112,
     faceH: 132,
     tentaclePairs: 5, // 10 tentacles
     scale: 1.0,
-    points: 1200,
-    baseSpeedX: 175,
-    attackCooldown: 0.95,
+    points: 2400,
+    baseSpeedX: 218,
+    attackCooldown: 0.6,
   },
   1: {
     tier: 1,
-    hp: 40,
+    hp: 280,
     radius: 48,
     faceW: 88,
     faceH: 104,
     tentaclePairs: 4, // 8 tentacles
     scale: 0.78,
-    points: 900,
-    baseSpeedX: 190,
-    attackCooldown: 1.35,
+    points: 1600,
+    baseSpeedX: 238,
+    attackCooldown: 0.88,
   },
   2: {
     tier: 2,
-    hp: 22,
+    hp: 145,
     radius: 36,
     faceW: 66,
     faceH: 78,
     tentaclePairs: 3, // 6 tentacles
     scale: 0.58,
-    points: 700,
-    baseSpeedX: 210,
-    attackCooldown: 1.75,
+    points: 1150,
+    baseSpeedX: 256,
+    attackCooldown: 1.15,
   },
 };
 
+export const MUTATED_DEWA_SPLIT_TIERS: Record<DewaSplitTier, DewaTierConfig> = {
+  0: {
+    tier: 0,
+    hp: 820,
+    radius: 76,
+    faceW: 138,
+    faceH: 162,
+    tentaclePairs: 6, // 12 jagged mutated tentacles
+    scale: 1.26,
+    points: 4500,
+    baseSpeedX: 238,
+    attackCooldown: 0.5,
+  },
+  1: {
+    tier: 1,
+    hp: 420,
+    radius: 58,
+    faceW: 108,
+    faceH: 128,
+    tentaclePairs: 5, // 10 mutated tentacles
+    scale: 0.98,
+    points: 2800,
+    baseSpeedX: 260,
+    attackCooldown: 0.74,
+  },
+  2: {
+    tier: 2,
+    hp: 210,
+    radius: 44,
+    faceW: 80,
+    faceH: 94,
+    tentaclePairs: 4, // 8 mutated tentacles
+    scale: 0.73,
+    points: 1900,
+    baseSpeedX: 278,
+    attackCooldown: 0.98,
+  },
+};
+
+export function getDewaTierConfig(tier: DewaSplitTier, isMutated = false): DewaTierConfig {
+  return isMutated ? MUTATED_DEWA_SPLIT_TIERS[tier] : DEWA_SPLIT_TIERS[tier];
+}
+
 export interface DewaSplitChildSpec {
   splitTier: DewaSplitTier;
+  isMutated: boolean;
   x: number;
   y: number;
   vx: number;
@@ -83,7 +238,8 @@ export interface DewaSplitChildSpec {
 
 /**
  * Generates the two smaller Kraken Boss Dewa children when a Boss Dewa reaches 0 HP.
- * Tier 0 (75 HP) -> two Tier 1 (40 HP each) -> each splits into two Tier 2 (22 HP each, 4 total).
+ * Stage 30 Standard: 540 HP -> 2x280 HP -> 4x145 HP (1,680 total HP).
+ * Stage 60 Mutated:  820 HP -> 2x420 HP -> 4x210 HP (2,500 total HP).
  * Tier 2 returns an empty array (no further split).
  */
 export function getDewaSplitChildren(params: {
@@ -92,16 +248,18 @@ export function getDewaSplitChildren(params: {
   splitTier: DewaSplitTier;
   arenaW: number;
   arenaH: number;
+  isMutated?: boolean;
 }): DewaSplitChildSpec[] {
   if (params.splitTier >= 2) {
     return [];
   }
 
+  const isMutated = Boolean(params.isMutated);
   const nextTier = (params.splitTier + 1) as DewaSplitTier;
-  const cfg = DEWA_SPLIT_TIERS[nextTier];
+  const cfg = getDewaTierConfig(nextTier, isMutated);
   const margin = cfg.radius + 36;
-  const spreadOffset = nextTier === 1 ? 66 : 48;
-  const clampedY = Math.max(136, Math.min(params.arenaH * 0.44, params.y));
+  const spreadOffset = nextTier === 1 ? (isMutated ? 78 : 66) : isMutated ? 56 : 48;
+  const clampedY = Math.max(142, Math.min(params.arenaH * 0.44, params.y));
 
   return [-1, 1].map((dir, idx) => {
     const childX = Math.max(margin, Math.min(params.arenaW - margin, params.x + dir * spreadOffset));
@@ -109,13 +267,14 @@ export function getDewaSplitChildren(params: {
       nextTier === 1
         ? dir < 0
           ? -8
-          : 26
+          : 28
         : dir < 0
         ? -14 + (params.x > params.arenaW / 2 ? 22 : 0)
         : 34 + (params.x > params.arenaW / 2 ? 14 : 0);
 
     return {
       splitTier: nextTier,
+      isMutated,
       x: childX,
       y: clampedY,
       vx: dir * (cfg.baseSpeedX + idx * 14),
@@ -125,40 +284,671 @@ export function getDewaSplitChildren(params: {
       points: cfg.points,
       laneOffsetY,
       splitInvuln: 0.45,
-      attackCooldown: cfg.attackCooldown + idx * 0.42,
+      attackCooldown: cfg.attackCooldown + idx * 0.36,
       phaseOffset: idx * 2.1,
     };
   });
 }
 
 /**
- * Escalates Boss Dewa's non-smiling edited expressions by HP, split tier, and hit grimace.
- * Prime starts stern ('serious') -> escalates to 'mad' -> 'angry'.
- * Tier 1 splits start 'mad' -> 'angry' on hit or low HP. Tier 2 swarm is always 'angry'.
+ * Unified 4-expression mood resolver for ALL bosses (Graffi Star, Boss Gil, Boss Dewa,
+ * both standard and Mutated):
+ * - Full / High HP (> 75%): 'smile' -> flashes 'upset' immediately when getting hit
+ * - 51%..75% HP: 'upset' -> flashes 'mad' when getting hit
+ * - 26%..50% HP: 'mad' -> flashes 'angry' when getting hit
+ * - <= 25% HP: 'angry' (furious rage)
  */
-export function resolveDewaMood(
+export function getBaseUnifiedBossMood(hp: number, maxHp: number): UnifiedBossMood {
+  const ratio = maxHp > 0 ? hp / maxHp : 0;
+  if (ratio > 0.75) return 'smile';
+  if (ratio > 0.5) return 'upset';
+  if (ratio > 0.25) return 'mad';
+  return 'angry';
+}
+
+export function resolveUnifiedBossMood(
   hp: number,
   maxHp: number,
-  splitTier: DewaSplitTier,
   grimaceTimer: number
-): DewaMood {
-  const ratio = maxHp > 0 ? hp / maxHp : 0;
-  const hitGrimace = grimaceTimer > 0;
-
-  if (splitTier >= 2) {
-    return 'angry';
-  }
-  if (splitTier === 1) {
-    return hitGrimace || ratio <= 0.45 ? 'angry' : 'mad';
-  }
-  if (ratio <= 0.33) {
-    return 'angry';
-  }
-  if (ratio <= 0.66) {
-    return hitGrimace ? 'angry' : 'mad';
-  }
-  return hitGrimace ? 'mad' : 'serious';
+): UnifiedBossMood {
+  const base = getBaseUnifiedBossMood(hp, maxHp);
+  if (grimaceTimer <= 0) return base;
+  if (base === 'smile') return 'upset';
+  if (base === 'upset') return 'mad';
+  return 'angry';
 }
+
+// ============================================================================
+// 60-STAGE ENDURANCE WAVE GENERATOR (STAGES 1..59 NON-BOSSES)
+// ============================================================================
+
+export type RegularMonsterKind = 'jelly' | 'crab' | 'angler';
+
+export interface RegularMonsterSpawnSpec {
+  kind: RegularMonsterKind;
+  colRatio: number; // 0..1 across safe playfield width
+  yOffset: number; // negative Y above top edge
+  hp: number;
+  vy: number;
+  swayAmp: number;
+  swayFreq: number;
+  phase: number;
+  radius: number;
+  points: number;
+  spitCooldown: number; // < 90 enables enemy spit projectiles on deeper tiers
+  mutatedTint: boolean;
+}
+
+export interface RegularStageBlueprint {
+  wave: number;
+  zoneName: string;
+  bannerText: string;
+  isMutatedZone: boolean;
+  subWaves: RegularMonsterSpawnSpec[][];
+}
+
+const OCEAN_ZONES = [
+  'COASTAL SWELL',
+  'CORAL TRENCH',
+  'ABYSSAL REEF',
+  'MUTATED BLOOM',
+  'VOID CURRENT',
+  'ELDRITCH MAELSTROM',
+] as const;
+
+/**
+ * Generates longer endurance formations with dense enemy swarms and staged reinforcements
+ * across all 54 non-boss stages (1..9, 11..19, 21..29, 31..39, 41..49, 51..59).
+ */
+export function getRegularStageBlueprint(wave: number): RegularStageBlueprint {
+  const clamped = Math.max(1, Math.min(MAX_STAGES, Math.floor(wave)));
+  const tierIdx = Math.min(5, Math.floor((clamped - 1) / 10)); // 0..5
+  const stageInTier = ((clamped - 1) % 10) + 1; // 1..9
+  const isMutatedZone = clamped > 30;
+  const zoneName = OCEAN_ZONES[tierIdx];
+
+  // Harder endurance pacing: 2 sub-waves early, escalating to 3 dense sub-waves from stage 11+
+  const subWaveCount = clamped >= 11 ? 3 : 2;
+  const baseSpeed = 46 + tierIdx * 7.5 + stageInTier * 1.6;
+  const mutatedSpeedBoost = isMutatedZone ? 10 : 0;
+
+  const subWaves: RegularMonsterSpawnSpec[][] = [];
+
+  for (let sw = 0; sw < subWaveCount; sw++) {
+    const cols = Math.min(7, 4 + Math.floor(tierIdx / 2) + (stageInTier >= 4 ? 1 : 0) + (sw === 2 ? 1 : 0));
+    const rows = sw === 0 ? (clamped >= 16 ? 3 : 2) : clamped >= 31 ? 3 : 2;
+    const batch: RegularMonsterSpawnSpec[] = [];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const colRatio = cols <= 1 ? 0.5 : c / (cols - 1);
+        const seed = clamped * 31 + sw * 17 + r * 11 + c * 7;
+
+        let kind: RegularMonsterKind = 'jelly';
+        if (tierIdx === 0) {
+          if (stageInTier >= 4 && r === 0 && c % 2 === 0) kind = 'angler';
+          else if (stageInTier >= 2 && r === 0) kind = 'crab';
+          else if (stageInTier >= 6 && r === 1 && c % 2 === 1) kind = 'crab';
+        } else if (tierIdx === 1) {
+          kind = r === 0 ? 'angler' : r === 1 ? (c % 2 === 0 ? 'crab' : 'jelly') : 'crab';
+        } else if (tierIdx === 2) {
+          kind = r === 0 ? 'angler' : r === 1 ? ((c + sw) % 2 === 0 ? 'angler' : 'crab') : 'crab';
+        } else if (tierIdx === 3) {
+          kind = r === 0 ? 'angler' : (c + r + sw) % 3 === 0 ? 'angler' : 'crab';
+        } else {
+          kind = (r === 0 || (c + r + sw) % 2 === 0) ? 'angler' : 'crab';
+        }
+
+        const baseHp =
+          kind === 'angler'
+            ? 4 + Math.floor(tierIdx * 1.1) + (stageInTier >= 5 ? 1 : 0)
+            : kind === 'crab'
+            ? 2 + Math.floor(tierIdx * 0.9) + (isMutatedZone ? 1 : 0)
+            : 1 + Math.floor(tierIdx * 0.6) + (isMutatedZone ? 1 : 0);
+
+        const kindSpeedDelta = kind === 'jelly' ? 12 : kind === 'crab' ? 6 : 0;
+        const vy = baseSpeed + mutatedSpeedBoost + kindSpeedDelta + r * 2.8 + sw * 2.8;
+
+        // Earlier & deadlier enemy bio-spit projectiles (anglers from Stage 4+, crabs from Stage 18+)
+        let spitCooldown = 99;
+        if (kind === 'angler' && clamped >= 4) {
+          spitCooldown = Math.max(1.45, 3.6 - tierIdx * 0.42 - (c % 3) * 0.22 + (r % 2) * 0.45);
+        } else if (kind === 'crab' && clamped >= 18 && (c + r) % 2 === 0) {
+          spitCooldown = Math.max(1.9, 3.9 - Math.max(0, tierIdx - 1) * 0.45 + (c % 2) * 0.45);
+        }
+
+        batch.push({
+          kind,
+          colRatio,
+          yOffset: -48 - r * 74 - ((c + sw) % 2) * 18,
+          hp: baseHp,
+          vy,
+          swayAmp: Math.min(82, 46 + tierIdx * 6 + (seed % 14)),
+          swayFreq: 1.5 + tierIdx * 0.22 + (r % 2) * 0.25,
+          phase: c * 0.88 + r * 1.45 + sw * 1.1,
+          radius: kind === 'angler' ? 24 : kind === 'crab' ? 22 : 20,
+          points:
+            (kind === 'angler' ? 220 : kind === 'crab' ? 150 : 100) +
+            tierIdx * 35 +
+            (isMutatedZone ? 40 : 0),
+          spitCooldown,
+          mutatedTint: isMutatedZone,
+        });
+      }
+    }
+
+    subWaves.push(batch);
+  }
+
+  return {
+    wave: clamped,
+    zoneName,
+    bannerText: `STAGE ${clamped} — ${zoneName}`,
+    isMutatedZone,
+    subWaves,
+  };
+}
+
+// ============================================================================
+// ASSORTED MACRO IRIS EYE ART PALETTES & GRAFFI HAND BARRAGE GEOMETRY
+// ============================================================================
+
+export interface IrisEyePalette {
+  name: string;
+  limbal: string;
+  outerFiber: string;
+  midFiber: string;
+  collarette: string;
+  glow: string;
+  spark: string;
+}
+
+export const IRIS_EYE_PALETTES: readonly IrisEyePalette[] = [
+  {
+    name: 'Glacial Sapphire',
+    limbal: '#0B1D3A',
+    outerFiber: '#3B82F6',
+    midFiber: '#93C5FD',
+    collarette: '#E0F2FE',
+    glow: 'rgba(96, 165, 250, 0.55)',
+    spark: '#BAE6FD',
+  },
+  {
+    name: 'Molten Amber',
+    limbal: '#2E1605',
+    outerFiber: '#B45309',
+    midFiber: '#F59E0B',
+    collarette: '#FEF08A',
+    glow: 'rgba(245, 158, 11, 0.55)',
+    spark: '#FDE68A',
+  },
+  {
+    name: 'Emerald Forest',
+    limbal: '#052E16',
+    outerFiber: '#059669',
+    midFiber: '#34D399',
+    collarette: '#D9F99D',
+    glow: 'rgba(52, 211, 153, 0.55)',
+    spark: '#A7F3D0',
+  },
+  {
+    name: 'Copper Hazel',
+    limbal: '#271A0A',
+    outerFiber: '#65A30D',
+    midFiber: '#D97706',
+    collarette: '#FDE047',
+    glow: 'rgba(217, 119, 6, 0.52)',
+    spark: '#FEF08A',
+  },
+  {
+    name: 'Amethyst Violet',
+    limbal: '#1E1038',
+    outerFiber: '#7C3AED',
+    midFiber: '#C084FC',
+    collarette: '#F5D0FE',
+    glow: 'rgba(192, 132, 252, 0.55)',
+    spark: '#F0ABFC',
+  },
+  {
+    name: 'Ocean Turquoise',
+    limbal: '#042F2E',
+    outerFiber: '#0D9488',
+    midFiber: '#2DD4BF',
+    collarette: '#CCFBF1',
+    glow: 'rgba(45, 212, 191, 0.55)',
+    spark: '#99F6E4',
+  },
+  {
+    name: 'Crimson Ember',
+    limbal: '#3B0812',
+    outerFiber: '#BE123C',
+    midFiber: '#FB7185',
+    collarette: '#FDBA74',
+    glow: 'rgba(251, 113, 133, 0.55)',
+    spark: '#FECDD3',
+  },
+  {
+    name: 'Silver Frost',
+    limbal: '#1E293B',
+    outerFiber: '#64748B',
+    midFiber: '#CBD5E1',
+    collarette: '#F8FAFC',
+    glow: 'rgba(203, 213, 225, 0.52)',
+    spark: '#E2E8F0',
+  },
+];
+
+export interface IrisProjectileSpec {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  spin: number;
+  irisPaletteIndex: number;
+}
+
+/**
+ * Generates a heavy barrage of bigger assorted macro Iris Eye Art projectiles hurled
+ * by Graffi Star's muscular human arms (supports alternating left/right arm whips and twin throws).
+ */
+export function getGraffiHandIrisBarrageSpecs(params: {
+  leftHandX: number;
+  leftHandY: number;
+  rightHandX: number;
+  rightHandY: number;
+  shipX: number;
+  shipY: number;
+  mood: UnifiedBossMood;
+  isMutated: boolean;
+  volleyIndex: number;
+  activeHand?: 'both' | 'left' | 'right';
+}): IrisProjectileSpec[] {
+  const {
+    leftHandX,
+    leftHandY,
+    rightHandX,
+    rightHandY,
+    shipX,
+    shipY,
+    mood,
+    isMutated,
+    volleyIndex,
+    activeHand = 'both',
+  } = params;
+
+  const baseSpeed =
+    (isMutated ? 308 : 274) +
+    (mood === 'angry' ? 46 : mood === 'mad' ? 28 : mood === 'upset' ? 14 : 0);
+
+  // Denser barrage fan per throwing arm (4-5 per hand Standard, 5-6 per hand Mutated)
+  const perHandOffsets = isMutated
+    ? mood === 'angry'
+      ? [-0.5, -0.3, -0.1, 0.1, 0.3, 0.5]
+      : [-0.44, -0.22, 0, 0.22, 0.44]
+    : mood === 'angry' || mood === 'mad'
+    ? [-0.44, -0.22, 0, 0.22, 0.44]
+    : [-0.36, -0.12, 0.12, 0.36];
+
+  const allHands: Array<{ x: number; y: number; side: -1 | 1; key: 'left' | 'right' }> = [
+    { x: leftHandX, y: leftHandY, side: -1, key: 'left' },
+    { x: rightHandX, y: rightHandY, side: 1, key: 'right' },
+  ];
+  const hands =
+    activeHand === 'both' ? allHands : allHands.filter((h) => h.key === activeHand);
+
+  const specs: IrisProjectileSpec[] = [];
+  let colorCursor = (volleyIndex * 3) % IRIS_EYE_PALETTES.length;
+
+  for (const hand of hands) {
+    const dx = shipX - hand.x;
+    const dy = Math.max(90, shipY - hand.y);
+    const aimAngle = Math.atan2(dy, dx);
+    // Dynamic alternating throw arc sweep per volley
+    const sweepOffset = (volleyIndex % 2 === 0 ? 1 : -1) * hand.side * 0.07;
+
+    for (let i = 0; i < perHandOffsets.length; i++) {
+      const ang = aimAngle + perHandOffsets[i] + sweepOffset;
+      const spd = baseSpeed + (i % 2 === 0 ? 14 : -10);
+      specs.push({
+        x: hand.x,
+        y: hand.y + 8,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        radius: isMutated ? 17.5 : 15.5,
+        spin: (i % 2 === 0 ? 1 : -1) * (3.1 + (isMutated ? 0.9 : 0)),
+        irisPaletteIndex: colorCursor % IRIS_EYE_PALETTES.length,
+      });
+      colorCursor += 1;
+    }
+  }
+
+  return specs;
+}
+
+// ============================================================================
+// BOSS GIL 20% HP BANANA FEAST & BOSS DEWA 50% HP BANANA CATCH/COUNTER-THROW
+// ============================================================================
+
+/**
+ * Boss Gil (Stage 20 & Mutated Stage 50) triggers his one-time Banana Feast
+ * when his HP drops to 20% or below: grows muscular human arms, catches the ship's
+ * bananas, eats them all grumpily, and heals 50% of his max HP.
+ */
+export function shouldTriggerGilBananaFeast(
+  hp: number,
+  maxHp: number,
+  alreadyUsed: boolean
+): boolean {
+  if (alreadyUsed || maxHp <= 0 || hp <= 0) return false;
+  return hp <= maxHp * 0.2;
+}
+
+export function getGilFeastHealAmount(maxHp: number): number {
+  return Math.round(Math.max(0, maxHp) * 0.5);
+}
+
+/**
+ * Boss Dewa (Stage 30 & Mutated Stage 60) unlocks his Banana Counter-Throw once HP
+ * drops to 50% or below: incoming player bananas have a chance to be caught mid-air
+ * by a muscular human arm and thrown straight back at the ship.
+ */
+export function shouldDewaCatchBanana(params: {
+  hp: number;
+  maxHp: number;
+  isMutated: boolean;
+  cooldown: number;
+  roll: number; // [0, 1)
+}): boolean {
+  const { hp, maxHp, isMutated, cooldown, roll } = params;
+  if (hp <= 0 || maxHp <= 0 || cooldown > 0) return false;
+  if (hp > maxHp * 0.5) return false;
+  const catchChance = isMutated ? 0.3 : 0.24;
+  return roll < catchChance;
+}
+
+export interface DewaCounterBananaSpec {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  spin: number;
+}
+
+export function getDewaCounterBananaSpec(params: {
+  handX: number;
+  handY: number;
+  shipX: number;
+  shipY: number;
+  isMutated: boolean;
+}): DewaCounterBananaSpec {
+  const { handX, handY, shipX, shipY, isMutated } = params;
+  const dx = shipX - handX;
+  const dy = Math.max(95, shipY - handY);
+  const dist = Math.hypot(dx, dy) || 1;
+  const speed = isMutated ? 425 : 378;
+  return {
+    x: handX,
+    y: handY,
+    vx: (dx / dist) * speed,
+    vy: (dy / dist) * speed,
+    radius: isMutated ? 13.5 : 12.5,
+    spin: 15.5,
+  };
+}
+
+export interface StarfishProjectileSpec {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  spin: number;
+}
+
+/**
+ * Generates heavy shooting-star projectile volleys fired by GRAFFI STAR & MUTATED GRAFFI STAR:
+ * - 'starburst': 7-11 shooting stars radiating from her starfish arm tips.
+ * - 'comet': aimed 5-7 star barrage launched toward the cruise ship.
+ */
+export function getStarfishVolleySpecs(params: {
+  mode: 'starburst' | 'comet';
+  bossX: number;
+  bossY: number;
+  armRadius: number;
+  spinAngle: number;
+  shipX: number;
+  shipY: number;
+  mood: UnifiedBossMood;
+  isMutated?: boolean;
+}): StarfishProjectileSpec[] {
+  const { mode, bossX, bossY, armRadius, spinAngle, shipX, shipY, mood, isMutated = false } = params;
+
+  if (mode === 'starburst') {
+    const speed =
+      (isMutated ? 286 : 254) +
+      (mood === 'angry' ? 46 : mood === 'mad' ? 28 : mood === 'upset' ? 14 : 0);
+    const fanAngles = isMutated
+      ? mood === 'angry'
+        ? [-1.15, -0.92, -0.69, -0.46, -0.23, 0, 0.23, 0.46, 0.69, 0.92, 1.15]
+        : [-1.08, -0.81, -0.54, -0.27, 0, 0.27, 0.54, 0.81, 1.08]
+      : mood === 'angry'
+      ? [-1.08, -0.81, -0.54, -0.27, 0, 0.27, 0.54, 0.81, 1.08]
+      : [-1.02, -0.68, -0.34, 0, 0.34, 0.68, 1.02];
+
+    return fanAngles.map((offsetAngle, idx) => {
+      const tipAngle = spinAngle + ((idx % 5) * Math.PI * 2) / 5;
+      const spawnX = bossX + Math.cos(tipAngle) * (armRadius * 0.78);
+      const spawnY = bossY + Math.sin(tipAngle) * (armRadius * 0.78);
+      return {
+        x: spawnX,
+        y: spawnY,
+        vx: Math.sin(offsetAngle) * speed,
+        vy: Math.cos(offsetAngle) * speed,
+        radius: isMutated ? 10.8 : 10,
+        spin: idx % 2 === 0 ? 8.2 : -8.2,
+      };
+    });
+  }
+
+  // Heavy aimed shooting-star comet barrage
+  const dx = shipX - bossX;
+  const dy = Math.max(90, shipY - (bossY + 24));
+  const baseAngle = Math.atan2(dy, dx);
+  const speed =
+    (isMutated ? 308 : 278) +
+    (mood === 'angry' ? 42 : mood === 'mad' ? 24 : mood === 'upset' ? 12 : 0);
+  const spreadAngles = isMutated
+    ? mood === 'angry'
+      ? [-0.42, -0.28, -0.14, 0, 0.14, 0.28, 0.42]
+      : [-0.35, -0.21, -0.07, 0.07, 0.21, 0.35]
+    : mood === 'angry'
+    ? [-0.35, -0.21, -0.07, 0.07, 0.21, 0.35]
+    : [-0.32, -0.16, 0, 0.16, 0.32];
+
+  return spreadAngles.map((delta, idx) => {
+    const ang = baseAngle + delta;
+    return {
+      x: bossX + Math.cos(ang) * (armRadius * 0.52),
+      y: bossY + Math.sin(ang) * (armRadius * 0.52),
+      vx: Math.cos(ang) * speed,
+      vy: Math.sin(ang) * speed,
+      radius: isMutated ? 11 : 10.5,
+      spin: idx % 2 === 0 ? 9.2 : -9.2,
+    };
+  });
+}
+
+export interface BossCurtainBulletSpec {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  spin: number;
+}
+
+/**
+ * Picks a tight safe-lane X center for a boss's near-full-arena bullet curtain.
+ * Forces the player to reposition (125..260px away from current shipX) while staying
+ * strictly reachable during the telegraph + descent window.
+ */
+export function pickReachableSafeGapX(
+  shipX: number,
+  arenaW: number,
+  roll: number // [0, 1)
+): number {
+  const minX = 110;
+  const maxX = Math.max(minX, arenaW - 110);
+  const dist = 125 + Math.max(0, Math.min(0.999, roll)) * 135;
+  const leftCandidate = shipX - dist;
+  const rightCandidate = shipX + dist;
+  const canGoLeft = leftCandidate >= minX;
+  const canGoRight = rightCandidate <= maxX;
+
+  if (canGoLeft && canGoRight) {
+    return roll < 0.5 ? leftCandidate : rightCandidate;
+  }
+  if (canGoLeft) return leftCandidate;
+  if (canGoRight) return rightCandidate;
+  return Math.max(minX, Math.min(maxX, arenaW * 0.5));
+}
+
+/**
+ * Generates a dense arena-wide bullet curtain covering almost the entire playfield width,
+ * leaving a single narrow yet mathematically dodgeable safe corridor around `gapCenterX`.
+ */
+export function getBossCurtainSpecs(params: {
+  arenaW: number;
+  spawnY: number;
+  gapCenterX: number;
+  gapWidth: number;
+  speedY: number;
+  bulletRadius?: number;
+  spacing?: number;
+  waveAmp?: number;
+}): BossCurtainBulletSpec[] {
+  const {
+    arenaW,
+    spawnY,
+    gapCenterX,
+    gapWidth,
+    speedY,
+    bulletRadius = 9.5,
+    spacing = 46,
+    waveAmp = 14,
+  } = params;
+
+  const halfGap = Math.max(52, gapWidth / 2);
+  const bullets: BossCurtainBulletSpec[] = [];
+  let idx = 0;
+
+  for (let x = 26; x <= arenaW - 26; x += spacing) {
+    if (Math.abs(x - gapCenterX) < halfGap + bulletRadius) {
+      idx++;
+      continue;
+    }
+    const yRipple = Math.sin(idx * 0.85) * waveAmp;
+    bullets.push({
+      x,
+      y: spawnY + yRipple,
+      vx: 0,
+      vy: speedY,
+      radius: bulletRadius,
+      spin: idx % 2 === 0 ? 7.5 : -7.5,
+    });
+    idx++;
+  }
+
+  return bullets;
+}
+
+// ============================================================================
+// SAVE & CONTINUE PERSISTENCE SERIALIZER / VALIDATOR
+// ============================================================================
+
+export interface BananaSaveSnapshot {
+  version: number;
+  wave: number;
+  score: number;
+  hull: number;
+  maxHull: number;
+  loadout: WeaponLoadout;
+  monstersDefeated: number;
+  savedAt: string;
+}
+
+export function serializeBananaSave(snapshot: Omit<BananaSaveSnapshot, 'version'>): string {
+  const payload: BananaSaveSnapshot = {
+    version: BANANA_SAVE_VERSION,
+    wave: Math.max(1, Math.min(MAX_STAGES, Math.floor(snapshot.wave))),
+    score: Math.max(0, Math.floor(snapshot.score)),
+    maxHull: Math.max(1, Math.min(8, Math.floor(snapshot.maxHull || MAX_HULL_DEFAULT))),
+    hull: Math.max(1, Math.min(Math.floor(snapshot.maxHull || MAX_HULL_DEFAULT), Math.floor(snapshot.hull))),
+    loadout: {
+      spreadLevel: Math.max(0, Math.min(2, Math.floor(snapshot.loadout.spreadLevel))) as SpreadLevel,
+      laserLevel: Math.max(0, Math.min(2, Math.floor(snapshot.loadout.laserLevel))) as LaserLevel,
+    },
+    monstersDefeated: Math.max(0, Math.floor(snapshot.monstersDefeated)),
+    savedAt: snapshot.savedAt || new Date().toISOString(),
+  };
+  return JSON.stringify(payload);
+}
+
+export function parseBananaSave(raw: string | null | undefined): BananaSaveSnapshot | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<BananaSaveSnapshot> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.wave !== 'number' || !Number.isFinite(parsed.wave)) return null;
+    const wave = Math.floor(parsed.wave);
+    if (wave < 1 || wave > MAX_STAGES) return null;
+
+    const maxHull =
+      typeof parsed.maxHull === 'number' && Number.isFinite(parsed.maxHull)
+        ? Math.max(1, Math.min(8, Math.floor(parsed.maxHull)))
+        : MAX_HULL_DEFAULT;
+    const hull =
+      typeof parsed.hull === 'number' && Number.isFinite(parsed.hull)
+        ? Math.max(1, Math.min(maxHull, Math.floor(parsed.hull)))
+        : maxHull;
+    const score =
+      typeof parsed.score === 'number' && Number.isFinite(parsed.score)
+        ? Math.max(0, Math.floor(parsed.score))
+        : 0;
+    const monstersDefeated =
+      typeof parsed.monstersDefeated === 'number' && Number.isFinite(parsed.monstersDefeated)
+        ? Math.max(0, Math.floor(parsed.monstersDefeated))
+        : 0;
+
+    const rawSpread = parsed.loadout?.spreadLevel ?? 0;
+    const rawLaser = parsed.loadout?.laserLevel ?? 0;
+    const spreadLevel = (
+      Number.isFinite(rawSpread) ? Math.max(0, Math.min(2, Math.floor(rawSpread))) : 0
+    ) as SpreadLevel;
+    const laserLevel = (
+      Number.isFinite(rawLaser) ? Math.max(0, Math.min(2, Math.floor(rawLaser))) : 0
+    ) as LaserLevel;
+
+    return {
+      version: typeof parsed.version === 'number' ? parsed.version : BANANA_SAVE_VERSION,
+      wave,
+      score,
+      hull,
+      maxHull,
+      loadout: { spreadLevel, laserLevel },
+      monstersDefeated,
+      savedAt: typeof parsed.savedAt === 'string' && parsed.savedAt ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================================
+// POWER-UP STACKING, HULL HEAL & WEAPON LAUNCH RULES
+// ============================================================================
 
 export interface PowerUpDropParams {
   source: 'monster' | 'boss_defeat' | 'boss_split';
@@ -172,12 +962,12 @@ export interface PowerUpDropParams {
 }
 
 export const POWERUP_DROP_RATES: Record<PowerUpDropParams['source'], number> = {
-  monster: 0.09, // Rare (~9%) on regular sea monsters
-  boss_defeat: 0.34, // Higher (~34%) on Boss Gil / final Dewa splits
-  boss_split: 0.3, // ~30% chance on Boss Dewa split
+  monster: 0.085, // Rare (~8.5%) on regular sea monsters across dense endurance swarms
+  boss_defeat: 0.42, // Rewarding (~42%) on boss clears
+  boss_split: 0.34, // ~34% chance on Boss Dewa split
 };
 
-export const POWERUP_MIN_COOLDOWN = 7.0;
+export const POWERUP_MIN_COOLDOWN = 6.5;
 
 /**
  * Determines whether a rare power-up capsule drops and which kind it grants.
@@ -196,7 +986,7 @@ export function evaluatePowerUpDrop(params: PowerUpDropParams): PowerUpKind | nu
   const needsHeal = params.hull < params.maxHull;
   let weaponRoll = params.kindRoll;
   if (needsHeal) {
-    const healShare = 0.36;
+    const healShare = 0.38;
     if (params.kindRoll < healShare) {
       return 'heal';
     }
@@ -345,10 +1135,6 @@ export interface ProjectileLaunchSpec {
   angle: number;
 }
 
-/**
- * Always fires the ship's banana cannon (Standard -> Twin -> Triple) even when Laser is stacked,
- * so weapon power-ups genuinely stack rather than replacing each other.
- */
 export function getBananaLaunchSpecs(
   spreadLevel: SpreadLevel,
   shipX: number,
@@ -401,10 +1187,6 @@ export interface LaserHitResolution {
   blockedIds: number[];
 }
 
-/**
- * Resolves all vertically aligned targets hit by a single Piercing Laser Beam
- * traveling upward from shipY to the top of the arena.
- */
 export function resolvePiercingLaserTargets(
   beamX: number,
   beamHalfWidth: number,
@@ -447,10 +1229,6 @@ export interface BananaHintSchedule {
   respawnDelayMs: number;
 }
 
-/**
- * Computes deterministic timing milestones for the subtle post-explosion whisper hint
- * so it fades in once the blast settles and fades out smoothly right before respawn.
- */
 export function getBananaHintSchedule(respawnDelayMs: number): BananaHintSchedule {
   const safeRespawn = Math.max(1200, Math.round(respawnDelayMs));
   const showDelayMs = Math.min(600, Math.round(safeRespawn * 0.15));
@@ -462,4 +1240,3 @@ export function getBananaHintSchedule(respawnDelayMs: number): BananaHintSchedul
     respawnDelayMs: safeRespawn,
   };
 }
-
