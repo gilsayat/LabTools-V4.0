@@ -1,6 +1,15 @@
-export type PowerUpKind = 'twin' | 'laser' | 'heal';
+export type SpecialWeaponType = 'laser' | 'flash' | 'torpedo' | 'nikon';
+export const ALL_SPECIAL_WEAPONS: readonly SpecialWeaponType[] = [
+  'laser',
+  'flash',
+  'torpedo',
+  'nikon',
+] as const;
+
+export type PowerUpKind = 'twin' | SpecialWeaponType | 'heal';
 export type SpreadLevel = 0 | 1 | 2;
-export type LaserLevel = 0 | 1 | 2;
+export type SpecialLevel = 0 | 1 | 2 | 3;
+export type LaserLevel = SpecialLevel;
 export type DewaSplitTier = 0 | 1 | 2;
 export type BossId = 'graffi' | 'gil' | 'dewa';
 export type UnifiedBossMood = 'smile' | 'upset' | 'mad' | 'angry';
@@ -8,7 +17,23 @@ export type UnifiedBossMood = 'smile' | 'upset' | 'mad' | 'angry';
 export const MAX_STAGES = 60;
 export const MAX_HULL_DEFAULT = 5;
 export const BANANA_SAVE_STORAGE_KEY = 'labtools_banana_broadside_save_v1';
-export const BANANA_SAVE_VERSION = 1;
+export const BANANA_SAVE_VERSION = 2;
+
+// Extra-tanky Iris Eye Art orb durability (8 hits standard Stage 10, 12 hits mutated Stage 40)
+export const IRIS_ORB_HP_STANDARD = 8;
+export const IRIS_ORB_HP_MUTATED = 12;
+
+export function getIrisOrbMaxHp(isMutated: boolean): number {
+  return isMutated ? IRIS_ORB_HP_MUTATED : IRIS_ORB_HP_STANDARD;
+}
+
+export function applyHazardDamage(
+  hp: number,
+  damage: number
+): { nextHp: number; broken: boolean } {
+  const nextHp = Math.max(0, hp - Math.max(0, damage));
+  return { nextHp, broken: nextHp <= 0 };
+}
 
 // Stage 10, 20, 30 Standard Boss HP & Stage 40, 50, 60 Mutated Boss HP
 export const GRAFFI_MAX_HP = 520;
@@ -18,13 +43,19 @@ export const MUTATED_GIL_MAX_HP = 1150;
 
 export interface WeaponLoadout {
   spreadLevel: SpreadLevel;
-  laserLevel: LaserLevel;
+  specialWeapon: SpecialWeaponType | null;
+  specialLevel: SpecialLevel;
 }
 
 export const DEFAULT_LOADOUT: WeaponLoadout = {
   spreadLevel: 0,
-  laserLevel: 0,
+  specialWeapon: null,
+  specialLevel: 0,
 };
+
+export function isSpecialWeaponType(value: unknown): value is SpecialWeaponType {
+  return value === 'laser' || value === 'flash' || value === 'torpedo' || value === 'nikon';
+}
 
 export interface BossStageConfig {
   wave: number;
@@ -880,6 +911,12 @@ export interface BananaSaveSnapshot {
 }
 
 export function serializeBananaSave(snapshot: Omit<BananaSaveSnapshot, 'version'>): string {
+  const specialWeapon = isSpecialWeaponType(snapshot.loadout.specialWeapon)
+    ? snapshot.loadout.specialWeapon
+    : null;
+  const rawSpecialLevel = specialWeapon
+    ? Math.max(1, Math.min(3, Math.floor(snapshot.loadout.specialLevel || 1)))
+    : 0;
   const payload: BananaSaveSnapshot = {
     version: BANANA_SAVE_VERSION,
     wave: Math.max(1, Math.min(MAX_STAGES, Math.floor(snapshot.wave))),
@@ -888,7 +925,8 @@ export function serializeBananaSave(snapshot: Omit<BananaSaveSnapshot, 'version'
     hull: Math.max(1, Math.min(Math.floor(snapshot.maxHull || MAX_HULL_DEFAULT), Math.floor(snapshot.hull))),
     loadout: {
       spreadLevel: Math.max(0, Math.min(2, Math.floor(snapshot.loadout.spreadLevel))) as SpreadLevel,
-      laserLevel: Math.max(0, Math.min(2, Math.floor(snapshot.loadout.laserLevel))) as LaserLevel,
+      specialWeapon,
+      specialLevel: rawSpecialLevel as SpecialLevel,
     },
     monstersDefeated: Math.max(0, Math.floor(snapshot.monstersDefeated)),
     savedAt: snapshot.savedAt || new Date().toISOString(),
@@ -899,7 +937,9 @@ export function serializeBananaSave(snapshot: Omit<BananaSaveSnapshot, 'version'
 export function parseBananaSave(raw: string | null | undefined): BananaSaveSnapshot | null {
   if (!raw || typeof raw !== 'string') return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<BananaSaveSnapshot> | null;
+    const parsed = JSON.parse(raw) as (Partial<BananaSaveSnapshot> & {
+      loadout?: Partial<WeaponLoadout> & { laserLevel?: number };
+    }) | null;
     if (!parsed || typeof parsed !== 'object') return null;
     if (typeof parsed.wave !== 'number' || !Number.isFinite(parsed.wave)) return null;
     const wave = Math.floor(parsed.wave);
@@ -923,13 +963,28 @@ export function parseBananaSave(raw: string | null | undefined): BananaSaveSnaps
         : 0;
 
     const rawSpread = parsed.loadout?.spreadLevel ?? 0;
-    const rawLaser = parsed.loadout?.laserLevel ?? 0;
     const spreadLevel = (
       Number.isFinite(rawSpread) ? Math.max(0, Math.min(2, Math.floor(rawSpread))) : 0
     ) as SpreadLevel;
-    const laserLevel = (
-      Number.isFinite(rawLaser) ? Math.max(0, Math.min(2, Math.floor(rawLaser))) : 0
-    ) as LaserLevel;
+
+    // Support both v2 (specialWeapon + specialLevel) and backward-compatible v1 (laserLevel)
+    let specialWeapon: SpecialWeaponType | null = null;
+    let specialLevel: SpecialLevel = 0;
+
+    if (isSpecialWeaponType(parsed.loadout?.specialWeapon)) {
+      specialWeapon = parsed.loadout.specialWeapon;
+      const rawLv = parsed.loadout?.specialLevel ?? 1;
+      specialLevel = (
+        Number.isFinite(rawLv) ? Math.max(1, Math.min(3, Math.floor(rawLv))) : 1
+      ) as SpecialLevel;
+    } else if (
+      typeof parsed.loadout?.laserLevel === 'number' &&
+      Number.isFinite(parsed.loadout.laserLevel) &&
+      parsed.loadout.laserLevel > 0
+    ) {
+      specialWeapon = 'laser';
+      specialLevel = Math.max(1, Math.min(3, Math.floor(parsed.loadout.laserLevel))) as SpecialLevel;
+    }
 
     return {
       version: typeof parsed.version === 'number' ? parsed.version : BANANA_SAVE_VERSION,
@@ -937,7 +992,7 @@ export function parseBananaSave(raw: string | null | undefined): BananaSaveSnaps
       score,
       hull,
       maxHull,
-      loadout: { spreadLevel, laserLevel },
+      loadout: { spreadLevel, specialWeapon, specialLevel },
       monstersDefeated,
       savedAt: typeof parsed.savedAt === 'string' && parsed.savedAt ? parsed.savedAt : new Date().toISOString(),
     };
@@ -962,17 +1017,40 @@ export interface PowerUpDropParams {
 }
 
 export const POWERUP_DROP_RATES: Record<PowerUpDropParams['source'], number> = {
-  monster: 0.085, // Rare (~8.5%) on regular sea monsters across dense endurance swarms
-  boss_defeat: 0.42, // Rewarding (~42%) on boss clears
-  boss_split: 0.34, // ~34% chance on Boss Dewa split
+  monster: 0.1, // ~10% on regular sea monsters so all 4 specials + bananas show up smoothly
+  boss_defeat: 0.48, // Rewarding (~48%) on boss clears
+  boss_split: 0.36, // ~36% chance on Boss Dewa split
 };
 
-export const POWERUP_MIN_COOLDOWN = 6.5;
+export const POWERUP_MIN_COOLDOWN = 5.6;
+
+/**
+ * Picks one of the 4 special weapons with smart weighting:
+ * - If the player has an active special below Lv 3, ~44% chance to drop that same special (to level up)
+ *   and ~56% split evenly among the other 3 specials (for tactical swaps).
+ * - Otherwise uniform across all 4 specials (Laser, Camera Flash Cannon, Homing Torpedoes, Nikon DSLR).
+ */
+function pickSpecialWeaponDrop(
+  loadout: WeaponLoadout,
+  roll: number // [0, 1)
+): SpecialWeaponType {
+  const clamped = Math.max(0, Math.min(0.9999, roll));
+  if (loadout.specialWeapon && loadout.specialLevel < 3) {
+    if (clamped < 0.44) {
+      return loadout.specialWeapon;
+    }
+    const others = ALL_SPECIAL_WEAPONS.filter((w) => w !== loadout.specialWeapon);
+    const norm = (clamped - 0.44) / 0.56;
+    return others[Math.min(others.length - 1, Math.floor(norm * others.length))];
+  }
+  const idx = Math.min(ALL_SPECIAL_WEAPONS.length - 1, Math.floor(clamped * ALL_SPECIAL_WEAPONS.length));
+  return ALL_SPECIAL_WEAPONS[idx];
+}
 
 /**
  * Determines whether a rare power-up capsule drops and which kind it grants.
  * Enforces max 1 active capsule on screen and minimum cooldown between drops.
- * Includes 'heal' when hull < maxHull, and favors the lower-level weapon to reward stacking.
+ * Includes 'heal' when hull < maxHull, normal 'twin' spread, and all 4 special weapons.
  */
 export function evaluatePowerUpDrop(params: PowerUpDropParams): PowerUpKind | null {
   if (params.activeDropCount >= 1 || params.dropCooldown > 0) {
@@ -984,23 +1062,25 @@ export function evaluatePowerUpDrop(params: PowerUpDropParams): PowerUpKind | nu
   }
 
   const needsHeal = params.hull < params.maxHull;
-  let weaponRoll = params.kindRoll;
+  let weaponRoll = Math.max(0, Math.min(0.9999, params.kindRoll));
   if (needsHeal) {
-    const healShare = 0.38;
-    if (params.kindRoll < healShare) {
+    const healShare = 0.34;
+    if (weaponRoll < healShare) {
       return 'heal';
     }
-    weaponRoll = (params.kindRoll - healShare) / (1 - healShare);
+    weaponRoll = (weaponRoll - healShare) / (1 - healShare);
   }
 
-  const { spreadLevel, laserLevel } = params.loadout;
-  if (spreadLevel < laserLevel) {
-    return weaponRoll < 0.72 ? 'twin' : 'laser';
+  const { spreadLevel, specialLevel } = params.loadout;
+  // Share between normal Banana spread ('twin') and the 4 Special Weapons
+  const twinShare =
+    spreadLevel >= 2 ? 0.16 : spreadLevel < specialLevel ? 0.48 : specialLevel === 0 ? 0.34 : 0.36;
+
+  if (weaponRoll < twinShare) {
+    return 'twin';
   }
-  if (laserLevel < spreadLevel) {
-    return weaponRoll < 0.72 ? 'laser' : 'twin';
-  }
-  return weaponRoll < 0.5 ? 'twin' : 'laser';
+  const specialSubRoll = (weaponRoll - twinShare) / (1 - twinShare);
+  return pickSpecialWeaponDrop(params.loadout, specialSubRoll);
 }
 
 export interface PowerUpPickupResult {
@@ -1012,11 +1092,55 @@ export interface PowerUpPickupResult {
   accentColor: string;
 }
 
+const SPECIAL_WEAPON_META: Record<
+  SpecialWeaponType,
+  {
+    shortHud: string;
+    pickupName: string;
+    upgradeNames: [string, string, string];
+    popupColor: string;
+    accentColor: string;
+  }
+> = {
+  laser: {
+    shortHud: 'Laser',
+    pickupName: 'LASER',
+    upgradeNames: ['+PIERCING LASER', '+TWIN LASER LV2', '+HYPER TRI-LASER LV3'],
+    popupColor: '#38BDF8',
+    accentColor: '#38BDF8',
+  },
+  flash: {
+    shortHud: 'Flash',
+    pickupName: 'FLASH CANNON',
+    upgradeNames: ['+FLASH CANNON', '+DUAL FLASH LV2', '+STROBE BARRAGE LV3'],
+    popupColor: '#FEF08A',
+    accentColor: '#F59E0B',
+  },
+  torpedo: {
+    shortHud: 'Torpedo',
+    pickupName: 'TORPEDOES',
+    upgradeNames: ['+HOMING TORPEDO', '+TWIN TORPEDO LV2', '+TORPEDO SWARM LV3'],
+    popupColor: '#FDA4AF',
+    accentColor: '#F97316',
+  },
+  nikon: {
+    shortHud: 'Nikon',
+    pickupName: 'NIKON DSLR',
+    upgradeNames: ['+NIKON DSLR', '+DUAL NIKON LV2', '+PRO NIKON TRIPLE LV3'],
+    popupColor: '#F8FAFC',
+    accentColor: '#EF4444',
+  },
+};
+
 /**
- * Stacks power-ups instead of overwriting:
- * - 'twin' upgrades spreadLevel (0 -> 1 Twin -> 2 Triple) while keeping laserLevel.
- * - 'laser' upgrades laserLevel (0 -> 1 Piercing Laser -> 2 Hyper Dual Laser) while keeping spreadLevel.
- * - 'heal' restores +1 hull up to maxHull (or awards +300 bonus at full hull) while keeping weapons.
+ * Applies power-up stacking & special-weapon swap rules:
+ * - 'twin': upgrades normal Banana spread (0 -> 1 Twin -> 2 Triple) while keeping your active Special Weapon.
+ * - Special Weapons ('laser' | 'flash' | 'torpedo' | 'nikon'):
+ *     - Always stack alongside your normal Banana spread.
+ *     - Catching the SAME special upgrades it Lv 1 -> Lv 2 -> Lv 3 (+250 MAX bonus at Lv 3).
+ *     - Catching a DIFFERENT special swaps your active special immediately to the new one at Lv 1
+ *       (never stacking two different specials together).
+ * - 'heal': restores +1 hull up to maxHull (or +300 bonus at full hull) while keeping all weapons.
  */
 export function applyPowerUpPickup(params: {
   loadout: WeaponLoadout;
@@ -1050,7 +1174,7 @@ export function applyPowerUpPickup(params: {
   if (kind === 'twin') {
     if (loadout.spreadLevel === 0) {
       return {
-        nextLoadout: { spreadLevel: 1, laserLevel: loadout.laserLevel },
+        nextLoadout: { ...loadout, spreadLevel: 1 },
         nextHull: hull,
         bonusPoints: 0,
         popupText: '+TWIN SPREAD',
@@ -1060,7 +1184,7 @@ export function applyPowerUpPickup(params: {
     }
     if (loadout.spreadLevel === 1) {
       return {
-        nextLoadout: { spreadLevel: 2, laserLevel: loadout.laserLevel },
+        nextLoadout: { ...loadout, spreadLevel: 2 },
         nextHull: hull,
         bonusPoints: 0,
         popupText: '+TRIPLE SPREAD',
@@ -1078,34 +1202,54 @@ export function applyPowerUpPickup(params: {
     };
   }
 
-  // kind === 'laser'
-  if (loadout.laserLevel === 0) {
+  // Special Weapon ('laser' | 'flash' | 'torpedo' | 'nikon')
+  const meta = SPECIAL_WEAPON_META[kind];
+
+  // Same special weapon -> upgrade Lv 1 -> Lv 2 -> Lv 3
+  if (loadout.specialWeapon === kind && loadout.specialLevel > 0) {
+    if (loadout.specialLevel === 1) {
+      return {
+        nextLoadout: { ...loadout, specialWeapon: kind, specialLevel: 2 },
+        nextHull: hull,
+        bonusPoints: 0,
+        popupText: meta.upgradeNames[1],
+        popupColor: meta.popupColor,
+        accentColor: meta.accentColor,
+      };
+    }
+    if (loadout.specialLevel === 2) {
+      return {
+        nextLoadout: { ...loadout, specialWeapon: kind, specialLevel: 3 },
+        nextHull: hull,
+        bonusPoints: 0,
+        popupText: meta.upgradeNames[2],
+        popupColor: meta.popupColor,
+        accentColor: meta.accentColor,
+      };
+    }
     return {
-      nextLoadout: { spreadLevel: loadout.spreadLevel, laserLevel: 1 },
+      nextLoadout: { ...loadout },
       nextHull: hull,
-      bonusPoints: 0,
-      popupText: '+PIERCING LASER',
-      popupColor: '#38BDF8',
-      accentColor: '#38BDF8',
+      bonusPoints: 250,
+      popupText: `+250 MAX ${meta.pickupName}`,
+      popupColor: meta.popupColor,
+      accentColor: meta.accentColor,
     };
   }
-  if (loadout.laserLevel === 1) {
-    return {
-      nextLoadout: { spreadLevel: loadout.spreadLevel, laserLevel: 2 },
-      nextHull: hull,
-      bonusPoints: 0,
-      popupText: '+HYPER LASER',
-      popupColor: '#7DD3FC',
-      accentColor: '#38BDF8',
-    };
-  }
+
+  // Different special weapon (swap -> Lv 1) or equipping first special (none -> Lv 1)
+  const isSwap = loadout.specialWeapon !== null && loadout.specialLevel > 0;
   return {
-    nextLoadout: { ...loadout },
+    nextLoadout: {
+      spreadLevel: loadout.spreadLevel,
+      specialWeapon: kind,
+      specialLevel: 1,
+    },
     nextHull: hull,
-    bonusPoints: 250,
-    popupText: '+250 MAX LASER',
-    popupColor: '#7DD3FC',
-    accentColor: '#38BDF8',
+    bonusPoints: 0,
+    popupText: isSwap ? `SWAP → ${meta.pickupName}!` : meta.upgradeNames[0],
+    popupColor: meta.popupColor,
+    accentColor: meta.accentColor,
   };
 }
 
@@ -1114,14 +1258,27 @@ export function resolveLoadoutOnHullDamage(loadout: WeaponLoadout): {
   lostWeapon: boolean;
 } {
   return {
-    nextLoadout: { spreadLevel: 0, laserLevel: 0 },
-    lostWeapon: loadout.spreadLevel > 0 || loadout.laserLevel > 0,
+    nextLoadout: { spreadLevel: 0, specialWeapon: null, specialLevel: 0 },
+    lostWeapon: loadout.spreadLevel > 0 || (loadout.specialWeapon !== null && loadout.specialLevel > 0),
   };
 }
 
 export function getLoadoutFireCooldown(loadout: WeaponLoadout): number {
-  if (loadout.laserLevel > 0 && loadout.spreadLevel > 0) return 0.21;
-  if (loadout.laserLevel > 0) return 0.25;
+  const hasSpecial = loadout.specialWeapon !== null && loadout.specialLevel > 0;
+  if (hasSpecial) {
+    if (loadout.specialWeapon === 'laser') {
+      return loadout.spreadLevel > 0 ? 0.21 : 0.24;
+    }
+    if (loadout.specialWeapon === 'flash') {
+      return loadout.spreadLevel > 0 ? 0.22 : 0.24;
+    }
+    if (loadout.specialWeapon === 'torpedo') {
+      return loadout.spreadLevel > 0 ? 0.2 : 0.22;
+    }
+    if (loadout.specialWeapon === 'nikon') {
+      return loadout.spreadLevel > 0 ? 0.22 : 0.24;
+    }
+  }
   if (loadout.spreadLevel >= 2) return 0.165;
   if (loadout.spreadLevel === 1) return 0.175;
   return 0.19;
@@ -1156,20 +1313,316 @@ export function getBananaLaunchSpecs(
   return [{ x: shipX, y: shipY - 30, vx: 0, vy: -620, angle: -0.4 }];
 }
 
+// --- SPECIAL WEAPON 1: PIERCING LASER (LV 1-3) ---
 export interface LaserBeamSpec {
   x: number;
   halfWidth: number;
   damage: number;
 }
 
-export function getLaserBeamSpecs(laserLevel: LaserLevel, shipX: number): LaserBeamSpec[] {
-  if (laserLevel <= 0) return [];
-  if (laserLevel === 1) {
+export function getLaserBeamSpecs(specialLevel: SpecialLevel, shipX: number): LaserBeamSpec[] {
+  if (specialLevel <= 0) return [];
+  if (specialLevel === 1) {
     return [{ x: shipX, halfWidth: 12, damage: 2 }];
   }
+  if (specialLevel === 2) {
+    return [
+      { x: shipX - 12, halfWidth: 10, damage: 2 },
+      { x: shipX + 12, halfWidth: 10, damage: 2 },
+    ];
+  }
+  // Lv 3: Hyper Tri-Laser (wide central core + twin flanking beams)
   return [
-    { x: shipX - 11, halfWidth: 10, damage: 2 },
-    { x: shipX + 11, halfWidth: 10, damage: 2 },
+    { x: shipX - 24, halfWidth: 9, damage: 2 },
+    { x: shipX, halfWidth: 15, damage: 3 },
+    { x: shipX + 24, halfWidth: 9, damage: 2 },
+  ];
+}
+
+// --- SPECIAL WEAPON 2: CAMERA FLASH CANNON (LV 1-3) ---
+export interface FlashCannonSpec {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  directDamage: number;
+  splashDamage: number;
+  splashRadius: number;
+  slowDuration: number;
+}
+
+export function getFlashCannonSpecs(
+  specialLevel: SpecialLevel,
+  shipX: number,
+  shipY: number
+): FlashCannonSpec[] {
+  if (specialLevel <= 0) return [];
+  if (specialLevel === 1) {
+    return [
+      {
+        x: shipX,
+        y: shipY - 34,
+        vx: 0,
+        vy: -510,
+        radius: 13,
+        directDamage: 3,
+        splashDamage: 2,
+        splashRadius: 96,
+        slowDuration: 1.25,
+      },
+    ];
+  }
+  if (specialLevel === 2) {
+    return [
+      {
+        x: shipX - 22,
+        y: shipY - 28,
+        vx: -48,
+        vy: -520,
+        radius: 13.5,
+        directDamage: 3,
+        splashDamage: 2,
+        splashRadius: 110,
+        slowDuration: 1.45,
+      },
+      {
+        x: shipX + 22,
+        y: shipY - 28,
+        vx: 48,
+        vy: -520,
+        radius: 13.5,
+        directDamage: 3,
+        splashDamage: 2,
+        splashRadius: 110,
+        slowDuration: 1.45,
+      },
+    ];
+  }
+  // Lv 3: Studio Strobe Barrage (3-way dazzling flash shells with huge aperture blasts!)
+  return [
+    {
+      x: shipX - 28,
+      y: shipY - 26,
+      vx: -96,
+      vy: -525,
+      radius: 14,
+      directDamage: 3,
+      splashDamage: 3,
+      splashRadius: 122,
+      slowDuration: 1.65,
+    },
+    {
+      x: shipX,
+      y: shipY - 36,
+      vx: 0,
+      vy: -545,
+      radius: 15,
+      directDamage: 4,
+      splashDamage: 3,
+      splashRadius: 132,
+      slowDuration: 1.8,
+    },
+    {
+      x: shipX + 28,
+      y: shipY - 26,
+      vx: 96,
+      vy: -525,
+      radius: 14,
+      directDamage: 3,
+      splashDamage: 3,
+      splashRadius: 122,
+      slowDuration: 1.65,
+    },
+  ];
+}
+
+// --- SPECIAL WEAPON 3: HOMING TORPEDOES (LV 1-3) ---
+export interface HomingTorpedoSpec {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  speed: number;
+  turnRate: number; // rad/s
+}
+
+export function getHomingTorpedoSpecs(
+  specialLevel: SpecialLevel,
+  shipX: number,
+  shipY: number
+): HomingTorpedoSpec[] {
+  if (specialLevel <= 0) return [];
+  if (specialLevel === 1) {
+    return [
+      {
+        x: shipX,
+        y: shipY - 32,
+        vx: 0,
+        vy: -430,
+        radius: 11,
+        damage: 3,
+        speed: 455,
+        turnRate: 4.8,
+      },
+    ];
+  }
+  if (specialLevel === 2) {
+    return [
+      {
+        x: shipX - 24,
+        y: shipY - 24,
+        vx: -115,
+        vy: -415,
+        radius: 11,
+        damage: 3,
+        speed: 475,
+        turnRate: 5.4,
+      },
+      {
+        x: shipX + 24,
+        y: shipY - 24,
+        vx: 115,
+        vy: -415,
+        radius: 11,
+        damage: 3,
+        speed: 475,
+        turnRate: 5.4,
+      },
+    ];
+  }
+  // Lv 3: Salvo Swarm (3 agile lock-on torpedoes)
+  return [
+    {
+      x: shipX - 28,
+      y: shipY - 22,
+      vx: -165,
+      vy: -405,
+      radius: 11.5,
+      damage: 4,
+      speed: 500,
+      turnRate: 6.2,
+    },
+    {
+      x: shipX,
+      y: shipY - 34,
+      vx: 0,
+      vy: -460,
+      radius: 12,
+      damage: 4,
+      speed: 515,
+      turnRate: 6.2,
+    },
+    {
+      x: shipX + 28,
+      y: shipY - 22,
+      vx: 165,
+      vy: -405,
+      radius: 11.5,
+      damage: 4,
+      speed: 500,
+      turnRate: 6.2,
+    },
+  ];
+}
+
+// --- SPECIAL WEAPON 4: THROWING BLACK NIKON DSLR CAMERA (LV 1-3) ---
+export interface NikonCameraSpec {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  pierceCount: number;
+  spin: number;
+  scale: number;
+}
+
+export function getNikonCameraSpecs(
+  specialLevel: SpecialLevel,
+  shipX: number,
+  shipY: number
+): NikonCameraSpec[] {
+  if (specialLevel <= 0) return [];
+  if (specialLevel === 1) {
+    return [
+      {
+        x: shipX,
+        y: shipY - 34,
+        vx: 0,
+        vy: -535,
+        radius: 19,
+        damage: 4,
+        pierceCount: 2,
+        spin: 8.5,
+        scale: 1.0,
+      },
+    ];
+  }
+  if (specialLevel === 2) {
+    return [
+      {
+        x: shipX - 24,
+        y: shipY - 28,
+        vx: -62,
+        vy: -545,
+        radius: 19.5,
+        damage: 4,
+        pierceCount: 3,
+        spin: -9.5,
+        scale: 1.05,
+      },
+      {
+        x: shipX + 24,
+        y: shipY - 28,
+        vx: 62,
+        vy: -545,
+        radius: 19.5,
+        damage: 4,
+        pierceCount: 3,
+        spin: 9.5,
+        scale: 1.05,
+      },
+    ];
+  }
+  // Lv 3: Pro Telephoto Triple Nikon Throw!
+  return [
+    {
+      x: shipX - 30,
+      y: shipY - 26,
+      vx: -108,
+      vy: -550,
+      radius: 20,
+      damage: 4,
+      pierceCount: 4,
+      spin: -10.5,
+      scale: 1.08,
+    },
+    {
+      x: shipX,
+      y: shipY - 38,
+      vx: 0,
+      vy: -575,
+      radius: 23,
+      damage: 5,
+      pierceCount: 4,
+      spin: 11.2,
+      scale: 1.24,
+    },
+    {
+      x: shipX + 30,
+      y: shipY - 26,
+      vx: 108,
+      vy: -550,
+      radius: 20,
+      damage: 4,
+      pierceCount: 4,
+      spin: 10.5,
+      scale: 1.08,
+    },
   ];
 }
 
@@ -1214,12 +1667,14 @@ export function resolvePiercingLaserTargets(
 export function getLoadoutDisplayLabel(loadout: WeaponLoadout): string {
   const spreadLabel =
     loadout.spreadLevel === 2 ? 'Triple' : loadout.spreadLevel === 1 ? 'Twin' : '';
-  const laserLabel =
-    loadout.laserLevel === 2 ? 'Laser+' : loadout.laserLevel === 1 ? 'Laser' : '';
+  const specialLabel =
+    loadout.specialWeapon && loadout.specialLevel > 0
+      ? `${SPECIAL_WEAPON_META[loadout.specialWeapon].shortHud} Lv${loadout.specialLevel}`
+      : '';
 
-  if (spreadLabel && laserLabel) return `${spreadLabel}+${laserLabel}`;
+  if (spreadLabel && specialLabel) return `${spreadLabel} + ${specialLabel}`;
   if (spreadLabel) return spreadLabel;
-  if (laserLabel) return laserLabel;
+  if (specialLabel) return specialLabel;
   return 'Standard';
 }
 

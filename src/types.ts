@@ -127,7 +127,7 @@ export interface ThemePalette {
 export interface ModalPromptConfig {
   title: string;
   message: string;
-  variant: 'info' | 'warning' | 'error' | 'confirm';
+  variant: 'info' | 'success' | 'warning' | 'error' | 'confirm';
   confirmLabel?: string;
   cancelLabel?: string;
   ticketPreview?: string;

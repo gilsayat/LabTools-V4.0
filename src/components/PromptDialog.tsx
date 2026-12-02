@@ -23,7 +23,7 @@ export const PromptDialog: React.FC<PromptDialogProps> = ({
       <AlertTriangle size={22} className="text-amber-400 shrink-0" />
     ) : prompt.variant === 'confirm' ? (
       <HelpCircle size={22} className="text-sky-400 shrink-0" />
-    ) : prompt.ticketPreview ? (
+    ) : prompt.variant === 'success' || prompt.ticketPreview ? (
       <CheckCircle2 size={22} className="text-emerald-400 shrink-0" />
     ) : (
       <Info size={22} className="text-sky-400 shrink-0" />

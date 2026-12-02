@@ -1,4 +1,4 @@
-import { IRIS_EYE_PALETTES, IrisEyePalette } from './bananaBroadsideRules';
+import { IRIS_EYE_PALETTES, IrisEyePalette, PowerUpKind } from './bananaBroadsideRules';
 
 /**
  * Deterministic pseudo-random helper so every macro iris stamp has rich organic fiber variation
@@ -155,7 +155,8 @@ export function createIrisEyeStamps(): HTMLCanvasElement[] {
 }
 
 /**
- * Renders a flying Iris Eye Art projectile with luminous motion trail and spinning macro-iris disc.
+ * Renders a flying Armored Iris Eye Art projectile with luminous motion trail, spinning macro-iris disc,
+ * hit-flash feedback, progressive crystalline fracture cracks, and a subtle radial durability arc.
  */
 export function drawIrisEyeProjectile(
   ctx: CanvasRenderingContext2D,
@@ -167,7 +168,10 @@ export function drawIrisEyeProjectile(
   pulseTime: number,
   angle: number,
   paletteIndex: number,
-  irisStamps: HTMLCanvasElement[]
+  irisStamps: HTMLCanvasElement[],
+  hp?: number,
+  maxHp?: number,
+  hitFlashTimer = 0
 ): void {
   const safeIdx = ((paletteIndex % IRIS_EYE_PALETTES.length) + IRIS_EYE_PALETTES.length) % IRIS_EYE_PALETTES.length;
   const palette = IRIS_EYE_PALETTES[safeIdx];
@@ -176,7 +180,10 @@ export function drawIrisEyeProjectile(
   const ux = vx / speed;
   const uy = vy / speed;
   const tailLen = 26;
-  const scalePulse = 1 + Math.sin(pulseTime * 11) * 0.07;
+  const hpRatio = maxHp && maxHp > 0 && typeof hp === 'number' ? Math.max(0, Math.min(1, hp / maxHp)) : 1;
+  const damageRatio = 1 - hpRatio;
+  const hitJitter = hitFlashTimer > 0 ? Math.sin(pulseTime * 95) * 2.4 : damageRatio >= 0.7 ? Math.sin(pulseTime * 48) * 1.1 : 0;
+  const scalePulse = 1 + Math.sin(pulseTime * 11) * 0.07 + (hitFlashTimer > 0 ? 0.1 : 0);
 
   ctx.save();
   // Radiant iris-colored energy tail
@@ -193,13 +200,14 @@ export function drawIrisEyeProjectile(
   ctx.stroke();
 
   // Outer aura halo
-  ctx.translate(x, y);
-  ctx.fillStyle = palette.glow;
+  ctx.translate(x + hitJitter, y);
+  ctx.fillStyle = hitFlashTimer > 0 ? 'rgba(255, 255, 255, 0.72)' : palette.glow;
   ctx.beginPath();
-  ctx.arc(0, 0, (radius + 4.5) * scalePulse, 0, Math.PI * 2);
+  ctx.arc(0, 0, (radius + 4.8) * scalePulse, 0, Math.PI * 2);
   ctx.fill();
 
-  // Crisp spinning macro Iris Eye Art stamp (bigger & punchier for v4.92)
+  // Crisp spinning macro Iris Eye Art stamp
+  ctx.save();
   ctx.rotate(angle);
   ctx.scale(scalePulse, scalePulse);
   const drawSize = (radius + 4.5) * 2;
@@ -215,6 +223,61 @@ export function drawIrisEyeProjectile(
     ctx.arc(0, 0, radius * 0.35, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  // Progressive crystalline fracture lines as armored Iris absorbs hits!
+  if (damageRatio > 0.08) {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const crackColor = damageRatio >= 0.65 ? '#FEF08A' : '#FFFFFF';
+    const crackCount = damageRatio >= 0.68 ? 5 : damageRatio >= 0.36 ? 3 : 2;
+    ctx.strokeStyle = crackColor;
+    ctx.lineWidth = damageRatio >= 0.68 ? 2.1 : 1.5;
+    for (let c = 0; c < crackCount; c++) {
+      const baseAng = c * ((Math.PI * 2) / crackCount) + 0.35;
+      const r1 = radius * 0.25;
+      const r2 = radius * 0.62;
+      const r3 = radius * 0.96;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(baseAng) * r1, Math.sin(baseAng) * r1);
+      ctx.lineTo(Math.cos(baseAng + 0.22) * r2, Math.sin(baseAng + 0.22) * r2);
+      ctx.lineTo(Math.cos(baseAng - 0.14) * r3, Math.sin(baseAng - 0.14) * r3);
+      ctx.stroke();
+
+      if (damageRatio >= 0.45) {
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(baseAng + 0.22) * r2, Math.sin(baseAng + 0.22) * r2);
+        ctx.lineTo(Math.cos(baseAng + 0.62) * (radius * 0.88), Math.sin(baseAng + 0.62) * (radius * 0.88));
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Brief bright impact flash overlay on hit
+  if (hitFlashTimer > 0) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.75, hitFlashTimer * 6.5)})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius + 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Subtle radial armor durability arc once damaged (shows remaining toughness at a glance)
+  if (maxHp && maxHp > 1 && typeof hp === 'number' && hp < maxHp) {
+    const arcR = radius + 6.5;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, arcR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = hpRatio > 0.5 ? '#38BDF8' : hpRatio > 0.25 ? '#FACC15' : '#FB7185';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hpRatio);
+    ctx.stroke();
+  }
+
   ctx.restore();
 }
 
@@ -1291,4 +1354,555 @@ export function drawEnemyBananaHazard(
 
   ctx.restore();
 }
+
+// ============================================================================
+// 4-WEAPON SPECIAL ARSENAL VISUALS
+// (BLACK NIKON DSLR THROW · CAMERA FLASH CANNON · HOMING TORPEDOES · CAPSULES)
+// ============================================================================
+
+/**
+ * Draws the detailed matte-black Nikon DSLR camera silhouette (shared by projectile & pickup icon):
+ * crisp white sticker rim so it pops against the dark ocean, pentaprism hump with bold white "NIKON"
+ * lettering, iconic red Nikon grip accent stripe, multi-coated optical glass lens barrel & mode dial.
+ */
+function drawBlackNikonBody(
+  ctx: CanvasRenderingContext2D,
+  scale: number,
+  showText: boolean
+): void {
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  // Pass 1: Crisp white outer sticker rim (matches game cutout style & keeps black camera ultra-legible!)
+  ctx.save();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 4.2;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.roundRect(-22, -10, 44, 27, 5);
+  ctx.fill();
+  ctx.stroke();
+  // Pentaprism top hump outline
+  ctx.beginPath();
+  ctx.moveTo(-12, -10);
+  ctx.lineTo(-8, -19);
+  ctx.lineTo(8, -19);
+  ctx.lineTo(12, -10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Pass 2: Matte Charcoal-Black DSLR Chassis
+  const bodyGrad = ctx.createLinearGradient(0, -19, 0, 17);
+  bodyGrad.addColorStop(0, '#27272A');
+  bodyGrad.addColorStop(0.42, '#111827');
+  bodyGrad.addColorStop(1, '#030712');
+  ctx.fillStyle = bodyGrad;
+  ctx.strokeStyle = '#3F3F46';
+  ctx.lineWidth = 1.2;
+
+  // Main body
+  ctx.beginPath();
+  ctx.roundRect(-21, -9.5, 42, 26, 4.5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Right-hand ergonomic grip + iconic RED Nikon accent slash
+  ctx.fillStyle = '#18181B';
+  ctx.beginPath();
+  ctx.roundRect(-20.5, -8.5, 9.5, 24, 3);
+  ctx.fill();
+
+  ctx.strokeStyle = '#EF4444';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-13.5, -4.5);
+  ctx.quadraticCurveTo(-11.5, 1.5, -14.2, 6.5);
+  ctx.stroke();
+
+  // Top shutter button + mode dial
+  ctx.fillStyle = '#D4D4D8';
+  ctx.beginPath();
+  ctx.roundRect(-18.5, -12.5, 5.5, 3, 1);
+  ctx.fill();
+  ctx.fillStyle = '#52525B';
+  ctx.beginPath();
+  ctx.roundRect(11.5, -12.5, 6.5, 3, 1);
+  ctx.fill();
+
+  // Pentaprism Hump (black with silver hot-shoe rim)
+  ctx.fillStyle = '#0F172A';
+  ctx.strokeStyle = '#52525B';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-11.5, -9.5);
+  ctx.lineTo(-8, -18.5);
+  ctx.lineTo(8, -18.5);
+  ctx.lineTo(11.5, -9.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Silver hot-shoe mount on top
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillRect(-4.5, -19.2, 9, 2);
+
+  // Sharp white "NIKON" text stamped across pentaprism!
+  if (showText) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 7.2px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('NIKON', 0, -13);
+  }
+
+  // Multi-coated DSLR Lens Barrel (center-right)
+  const lx = 2;
+  const ly = 4;
+  // Outer silver mount ring
+  ctx.fillStyle = '#E2E8F0';
+  ctx.beginPath();
+  ctx.arc(lx, ly, 11.4, 0, Math.PI * 2);
+  ctx.fill();
+  // Matte knurled barrel
+  ctx.fillStyle = '#09090B';
+  ctx.beginPath();
+  ctx.arc(lx, ly, 9.8, 0, Math.PI * 2);
+  ctx.fill();
+  // Signature gold Nikon pro lens ring
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.arc(lx, ly, 8.2, 0, Math.PI * 2);
+  ctx.stroke();
+  // Deep coated optical glass element
+  const lensGrad = ctx.createRadialGradient(lx - 2.5, ly - 2.5, 1, lx, ly, 7.2);
+  lensGrad.addColorStop(0, '#38BDF8');
+  lensGrad.addColorStop(0.45, '#1E3A8A');
+  lensGrad.addColorStop(1, '#020617');
+  ctx.fillStyle = lensGrad;
+  ctx.beginPath();
+  ctx.arc(lx, ly, 6.9, 0, Math.PI * 2);
+  ctx.fill();
+  // Crisp glass specular highlights
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+  ctx.beginPath();
+  ctx.ellipse(lx - 2.4, ly - 2.4, 2.2, 1.3, -0.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(125, 211, 252, 0.7)';
+  ctx.beginPath();
+  ctx.arc(lx + 2.5, ly + 2.2, 1.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tiny AF assist lamp dot
+  ctx.fillStyle = '#FEF08A';
+  ctx.beginPath();
+  ctx.arc(-10.5, -5.5, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Renders a heavy spinning Black NIKON DSLR camera projectile soaring upward with motion-blur arcs!
+ */
+export function drawNikonCameraProjectile(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  angle: number,
+  scale: number,
+  elapsed: number
+): void {
+  const speed = Math.hypot(vx, vy) || 1;
+  const ux = vx / speed;
+  const uy = vy / speed;
+
+  ctx.save();
+  // Crisp silver-red kinetic streak behind the thrown DSLR
+  const streakGrad = ctx.createLinearGradient(x, y, x - ux * 36, y - uy * 36);
+  streakGrad.addColorStop(0, 'rgba(248, 250, 252, 0.65)');
+  streakGrad.addColorStop(0.45, 'rgba(239, 68, 68, 0.35)');
+  streakGrad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+  ctx.strokeStyle = streakGrad;
+  ctx.lineWidth = 22 * scale;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x - ux * 36, y - uy * 36);
+  ctx.stroke();
+
+  ctx.translate(x, y);
+
+  // Subtle spinning motion-blur swoosh ring
+  ctx.save();
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.5)';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(0, 0, 24 * scale, elapsed * 14, elapsed * 14 + Math.PI * 1.1);
+  ctx.stroke();
+  ctx.restore();
+
+  // Gentle tumble rock (keeps "NIKON" readable while clearly spinning/thrown!)
+  ctx.rotate(Math.sin(angle * 0.5) * 0.48 + (vx > 10 ? 0.14 : vx < -10 ? -0.14 : 0));
+  drawBlackNikonBody(ctx, scale * 0.94, true);
+
+  ctx.restore();
+}
+
+/**
+ * Renders a Camera Flash Cannon strobe shell hurtling upward before detonating in an aperture blast.
+ */
+export function drawFlashCannonShell(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  radius: number,
+  elapsed: number
+): void {
+  const speed = Math.hypot(vx, vy) || 1;
+  const ux = vx / speed;
+  const uy = vy / speed;
+  const pulse = 1 + Math.sin(elapsed * 26) * 0.14;
+
+  ctx.save();
+  // Warm golden-white flash trail
+  const tailGrad = ctx.createLinearGradient(x, y, x - ux * 34, y - uy * 34);
+  tailGrad.addColorStop(0, 'rgba(254, 240, 138, 0.92)');
+  tailGrad.addColorStop(0.55, 'rgba(245, 158, 11, 0.45)');
+  tailGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  ctx.strokeStyle = tailGrad;
+  ctx.lineWidth = radius * 1.1;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x - ux * 34, y - uy * 34);
+  ctx.stroke();
+
+  ctx.translate(x, y);
+  // Strobe halo
+  const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, radius * 1.9 * pulse);
+  halo.addColorStop(0, '#FFFFFF');
+  halo.addColorStop(0.4, 'rgba(254, 240, 138, 0.85)');
+  halo.addColorStop(0.75, 'rgba(245, 158, 11, 0.35)');
+  halo.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 1.9 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Mini camera strobe speedlight emitter body
+  ctx.fillStyle = '#0F172A';
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-radius * 0.78, -radius * 0.65, radius * 1.56, radius * 1.3, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bright xenon flash tube bar
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.roundRect(-radius * 0.56, -radius * 0.4, radius * 1.12, radius * 0.55, 2);
+  ctx.fill();
+
+  // 4-point strobe cross glint
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 2;
+  const g = radius * 1.2 * pulse;
+  ctx.beginPath();
+  ctx.moveTo(-g, 0);
+  ctx.lineTo(g, 0);
+  ctx.moveTo(0, -g);
+  ctx.lineTo(0, g);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Renders the expanding 8-blade photographic aperture shockwave when a Camera Flash shell detonates!
+ */
+export function drawFlashShockwave(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  maxRadius: number,
+  progress: number // 0 -> 1
+): void {
+  const ease = 1 - Math.pow(1 - Math.max(0, Math.min(1, progress)), 3);
+  const r = Math.max(12, maxRadius * ease);
+  const alpha = Math.max(0, 1 - progress);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = alpha;
+
+  // Dazzling strobe flash fill
+  const grad = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.78)');
+  grad.addColorStop(0.45, 'rgba(254, 240, 138, 0.42)');
+  grad.addColorStop(0.85, 'rgba(245, 158, 11, 0.16)');
+  grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 8-sided photographic aperture ring
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 3.5 * alpha + 1;
+  ctx.beginPath();
+  for (let i = 0; i <= 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + progress * 0.9;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // Crisp starburst shutter rays
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r * 0.35, Math.sin(a) * r * 0.35);
+    ctx.lineTo(Math.cos(a) * r * 0.95, Math.sin(a) * r * 0.95);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Renders a sleek Homing Naval Torpedo with crimson warhead, fins, yellow bands, and bubbly wake!
+ */
+export function drawHomingTorpedoProjectile(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  elapsed: number
+): void {
+  const ang = Math.atan2(vy, vx);
+  const speed = Math.hypot(vx, vy) || 1;
+  const ux = vx / speed;
+  const uy = vy / speed;
+
+  ctx.save();
+  // Bubbly coral-cyan sea-foam contrail
+  for (let b = 1; b <= 4; b++) {
+    const bx = x - ux * (b * 8.5) + Math.sin(elapsed * 22 + b * 2) * 2.2;
+    const by = y - uy * (b * 8.5) + Math.cos(elapsed * 19 + b) * 2.2;
+    ctx.fillStyle = b === 1 ? 'rgba(251, 146, 60, 0.8)' : `rgba(186, 230, 253, ${0.75 - b * 0.14})`;
+    ctx.beginPath();
+    ctx.arc(bx, by, 4.6 - b * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.translate(x, y);
+  ctx.rotate(ang);
+
+  // White sticker backing for crisp silhouette
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 14, 5.8, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Rear stabilizer fins
+  ctx.fillStyle = '#FB7185';
+  ctx.beginPath();
+  ctx.moveTo(-14, -4);
+  ctx.lineTo(-19, -9);
+  ctx.lineTo(-9, -4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-14, 4);
+  ctx.lineTo(-19, 9);
+  ctx.lineTo(-9, 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // Sleek steel-slate torpedo fuselage
+  ctx.fillStyle = '#334155';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 14, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Crimson-orange warhead nose cone
+  ctx.fillStyle = '#F97316';
+  ctx.beginPath();
+  ctx.ellipse(9.5, 0, 5.2, 4.8, 0, -Math.PI / 2, Math.PI / 2);
+  ctx.fill();
+
+  // Caution banana-gold band
+  ctx.fillStyle = '#FACC15';
+  ctx.fillRect(2, -5, 3.6, 10);
+
+  // Glowing thruster flame
+  const flame = 5 + Math.sin(elapsed * 42) * 2.5;
+  ctx.fillStyle = '#FEF08A';
+  ctx.beginPath();
+  ctx.moveTo(-13, -3);
+  ctx.lineTo(-13 - flame, 0);
+  ctx.lineTo(-13, 3);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Draws a crisp target-lock diamond reticle on an enemy targeted by a Homing Torpedo.
+ */
+export function drawTorpedoLockReticle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  elapsed: number
+): void {
+  const r = Math.min(34, radius * 0.72) + Math.sin(elapsed * 14) * 2.5;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(Math.PI / 4 + elapsed * 1.4);
+  ctx.strokeStyle = 'rgba(251, 113, 133, 0.78)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([7, 6]);
+  ctx.strokeRect(-r * 0.7, -r * 0.7, r * 1.4, r * 1.4);
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+/**
+ * Renders all 6 distinct falling power-up capsules with unmistakable icons + labels
+ * (Twin Bananas, Piercing Laser, Camera Flash Cannon, Homing Torpedoes, Black NIKON DSLR, Hull Heal).
+ */
+export function drawSpecialPowerUpCapsule(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  kind: PowerUpKind,
+  radius: number,
+  elapsed: number
+): void {
+  const pulse = 1 + Math.sin(elapsed * 7) * 0.08;
+
+  const paletteMap: Record<
+    PowerUpKind,
+    { glow: string; rim: string; label: string; labelColor: string }
+  > = {
+    twin: { glow: 'rgba(250, 204, 21, 0.42)', rim: '#FACC15', label: '2X', labelColor: '#FDE047' },
+    laser: { glow: 'rgba(56, 189, 248, 0.45)', rim: '#38BDF8', label: 'LZR', labelColor: '#7DD3FC' },
+    flash: { glow: 'rgba(245, 158, 11, 0.48)', rim: '#FBBF24', label: 'FLS', labelColor: '#FEF08A' },
+    torpedo: { glow: 'rgba(249, 115, 22, 0.46)', rim: '#FB7185', label: 'TRP', labelColor: '#FDBA74' },
+    nikon: { glow: 'rgba(239, 68, 68, 0.48)', rim: '#FFFFFF', label: 'NIKON', labelColor: '#FFFFFF' },
+    heal: { glow: 'rgba(16, 185, 129, 0.46)', rim: '#34D399', label: '+HP', labelColor: '#6EE7B7' },
+  };
+
+  const p = paletteMap[kind];
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(pulse, pulse);
+
+  // Outer energy aura
+  ctx.fillStyle = p.glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius + 7, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Dark badge disc with vivid accent rim
+  ctx.fillStyle = kind === 'nikon' ? '#09090B' : '#0F172A';
+  ctx.strokeStyle = p.rim;
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  if (kind === 'twin') {
+    ctx.fillStyle = '#FACC15';
+    ctx.beginPath();
+    ctx.arc(-5, -3, 4.2, 0.3, Math.PI + 0.3);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(5, -3, 4.2, 0.3, Math.PI + 0.3);
+    ctx.fill();
+  } else if (kind === 'laser') {
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(0, 1);
+    ctx.stroke();
+    ctx.fillStyle = '#E0F2FE';
+    ctx.beginPath();
+    ctx.arc(0, -4, 3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'flash') {
+    // Mini starburst aperture flash glyph
+    ctx.strokeStyle = '#FEF08A';
+    ctx.lineWidth = 2.2;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 2.5, -3.5 + Math.sin(a) * 2.5);
+      ctx.lineTo(Math.cos(a) * 7.8, -3.5 + Math.sin(a) * 7.8);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(0, -3.5, 3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'torpedo') {
+    // Mini tilted naval torpedo glyph
+    ctx.save();
+    ctx.translate(0, -3.5);
+    ctx.rotate(-0.7);
+    ctx.fillStyle = '#F97316';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 8, 3.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FACC15';
+    ctx.fillRect(-1.5, -3, 2.8, 6);
+    ctx.restore();
+  } else if (kind === 'nikon') {
+    // Mini Black NIKON DSLR camera silhouette inside the pickup!
+    ctx.save();
+    ctx.translate(0, -2.5);
+    drawBlackNikonBody(ctx, 0.42, false);
+    ctx.restore();
+  } else if (kind === 'heal') {
+    ctx.fillStyle = '#34D399';
+    ctx.fillRect(-2.4, -10, 4.8, 12);
+    ctx.fillRect(-6, -6.4, 12, 4.8);
+  }
+
+  // Crisp non-hue-only text tag at bottom of capsule
+  ctx.fillStyle = p.labelColor;
+  ctx.font = kind === 'nikon' ? '900 7.5px monospace' : '800 8.5px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(p.label, 0, 10.5);
+
+  ctx.restore();
+}
+
 

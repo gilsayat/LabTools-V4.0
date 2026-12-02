@@ -10,13 +10,15 @@ import {
   DewaSplitTier,
   IRIS_EYE_PALETTES,
   LaserBeamSpec,
-  LaserLevel,
   MAX_STAGES,
   POWERUP_MIN_COOLDOWN,
   PowerUpKind,
+  SpecialLevel,
+  SpecialWeaponType,
   SpreadLevel,
   UnifiedBossMood,
   WeaponLoadout,
+  applyHazardDamage,
   applyPowerUpPickup,
   evaluatePowerUpDrop,
   getBananaLaunchSpecs,
@@ -26,13 +28,18 @@ import {
   getDewaCounterBananaSpec,
   getDewaSplitChildren,
   getDewaTierConfig,
+  getFlashCannonSpecs,
   getGilFeastHealAmount,
   getGraffiHandIrisBarrageSpecs,
+  getHomingTorpedoSpecs,
+  getIrisOrbMaxHp,
   getLaserBeamSpecs,
   getLoadoutDisplayLabel,
   getLoadoutFireCooldown,
+  getNikonCameraSpecs,
   getRegularStageBlueprint,
   getStarfishVolleySpecs,
+  isSpecialWeaponType,
   parseBananaSave,
   pickReachableSafeGapX,
   resolveLoadoutOnHullDamage,
@@ -47,10 +54,16 @@ import {
   drawDewaCatchArm,
   drawEldritchEye,
   drawEnemyBananaHazard,
+  drawFlashCannonShell,
+  drawFlashShockwave,
   drawGilChewingOverlay,
   drawGilFeastArms,
   drawGraffiHumanHands,
+  drawHomingTorpedoProjectile,
   drawIrisEyeProjectile,
+  drawNikonCameraProjectile,
+  drawSpecialPowerUpCapsule,
+  drawTorpedoLockReticle,
   getDewaCatchHandOffset,
   getGraffiHandOffsets,
 } from '../lib/bananaBroadsideVisuals';
@@ -333,6 +346,8 @@ interface SeaMonster {
   dewaCatchTimer?: number;
   dewaCatchProgress?: number;
   dewaForceCatch?: boolean;
+  // Camera Flash Cannon stun/slow debuff for regular monsters
+  slowTimer?: number;
 }
 
 interface InkHazard {
@@ -346,6 +361,39 @@ interface InkHazard {
   angle?: number;
   spin?: number;
   irisPaletteIndex?: number;
+  hp?: number;
+  maxHp?: number;
+  hitFlashTimer?: number;
+}
+
+interface SpecialProjectile {
+  id: number;
+  kind: 'flash' | 'torpedo' | 'nikon';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  angle: number;
+  spin: number;
+  scale: number;
+  splashDamage?: number;
+  splashRadius?: number;
+  slowDuration?: number;
+  speed?: number;
+  turnRate?: number;
+  targetId?: number | null;
+  pierceLeft?: number;
+  hitIds?: number[];
+}
+
+interface FlashShockwave {
+  x: number;
+  y: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
 }
 
 interface Particle {
@@ -426,6 +474,8 @@ interface SimState {
   };
   bananas: BananaProjectile[];
   lasers: LaserBeam[];
+  specialProjectiles: SpecialProjectile[];
+  flashShockwaves: FlashShockwave[];
   powerUps: PowerUpDrop[];
   monsters: SeaMonster[];
   pendingReinforcements: SeaMonster[][];
@@ -546,6 +596,8 @@ function createInitialSim(bestScore: number, arenaW: number, arenaH: number): Si
     },
     bananas: [],
     lasers: [],
+    specialProjectiles: [],
+    flashShockwaves: [],
     powerUps: [],
     monsters: [],
     pendingReinforcements: [],
@@ -955,18 +1007,30 @@ function trySpawnPowerUp(
     kind,
     radius: 17,
   });
-  const ringColor = kind === 'heal' ? '#10B981' : kind === 'laser' ? '#38BDF8' : '#FACC15';
+  const ringColor =
+    kind === 'heal'
+      ? '#10B981'
+      : kind === 'laser'
+      ? '#38BDF8'
+      : kind === 'flash'
+      ? '#F59E0B'
+      : kind === 'torpedo'
+      ? '#F97316'
+      : kind === 'nikon'
+      ? '#EF4444'
+      : '#FACC15';
   addSplashRing(sim, clampedX, clampedY, ringColor, 22);
 }
 
 function fireStackedWeapons(sim: SimState): LaserBeamSpec[] {
   if (sim.status !== 'PLAYING' || sim.ship.fireCooldown > 0) return [];
   const loadout = sim.ship.loadout;
+  const hasSpecial = loadout.specialWeapon !== null && loadout.specialLevel > 0;
   sim.ship.fireCooldown = getLoadoutFireCooldown(loadout);
-  sim.ship.recoil = loadout.laserLevel > 0 ? 5.6 : 4.5;
-  sim.ship.muzzleFlash = loadout.laserLevel > 0 ? 0.13 : 0.08;
+  sim.ship.recoil = hasSpecial ? 5.6 : 4.5;
+  sim.ship.muzzleFlash = hasSpecial ? 0.13 : 0.08;
 
-  // Always fire the ship's banana cannon (Standard -> Twin -> Triple)
+  // Always fire the ship's normal banana cannon (Standard -> Twin -> Triple)
   const shots = getBananaLaunchSpecs(loadout.spreadLevel, sim.ship.x, sim.ship.y);
   for (const s of shots) {
     sim.bananas.push({
@@ -980,18 +1044,94 @@ function fireStackedWeapons(sim: SimState): LaserBeamSpec[] {
     });
   }
 
-  // Simultaneously fire stacked Piercing Laser beam(s) if equipped!
-  const beamSpecs = getLaserBeamSpecs(loadout.laserLevel, sim.ship.x);
-  for (const spec of beamSpecs) {
-    sim.lasers.push({
-      x: spec.x,
-      topY: 0,
-      bottomY: sim.ship.y - 34,
-      life: 0.16,
-      maxLife: 0.16,
-    });
+  if (!hasSpecial || !loadout.specialWeapon) {
+    return [];
   }
-  return beamSpecs;
+
+  // Simultaneously fire the currently active Special Weapon (stacked with Bananas!)
+  if (loadout.specialWeapon === 'laser') {
+    const beamSpecs = getLaserBeamSpecs(loadout.specialLevel, sim.ship.x);
+    for (const spec of beamSpecs) {
+      sim.lasers.push({
+        x: spec.x,
+        topY: 0,
+        bottomY: sim.ship.y - 34,
+        life: 0.16,
+        maxLife: 0.16,
+      });
+    }
+    return beamSpecs;
+  }
+
+  if (loadout.specialWeapon === 'flash') {
+    const flashSpecs = getFlashCannonSpecs(loadout.specialLevel, sim.ship.x, sim.ship.y);
+    for (const fs of flashSpecs) {
+      sim.specialProjectiles.push({
+        id: sim.nextEntityId++,
+        kind: 'flash',
+        x: fs.x,
+        y: fs.y,
+        vx: fs.vx,
+        vy: fs.vy,
+        radius: fs.radius,
+        damage: fs.directDamage,
+        splashDamage: fs.splashDamage,
+        splashRadius: fs.splashRadius,
+        slowDuration: fs.slowDuration,
+        angle: 0,
+        spin: 0,
+        scale: 1,
+      });
+    }
+    return [];
+  }
+
+  if (loadout.specialWeapon === 'torpedo') {
+    const torpedoSpecs = getHomingTorpedoSpecs(loadout.specialLevel, sim.ship.x, sim.ship.y);
+    for (const ts of torpedoSpecs) {
+      sim.specialProjectiles.push({
+        id: sim.nextEntityId++,
+        kind: 'torpedo',
+        x: ts.x,
+        y: ts.y,
+        vx: ts.vx,
+        vy: ts.vy,
+        radius: ts.radius,
+        damage: ts.damage,
+        speed: ts.speed,
+        turnRate: ts.turnRate,
+        targetId: null,
+        angle: Math.atan2(ts.vy, ts.vx),
+        spin: 0,
+        scale: 1,
+      });
+    }
+    return [];
+  }
+
+  if (loadout.specialWeapon === 'nikon') {
+    const nikonSpecs = getNikonCameraSpecs(loadout.specialLevel, sim.ship.x, sim.ship.y);
+    for (const ns of nikonSpecs) {
+      sim.specialProjectiles.push({
+        id: sim.nextEntityId++,
+        kind: 'nikon',
+        x: ns.x,
+        y: ns.y,
+        vx: ns.vx,
+        vy: ns.vy,
+        radius: ns.radius,
+        damage: ns.damage,
+        pierceLeft: ns.pierceCount,
+        hitIds: [],
+        angle: 0,
+        spin: ns.spin,
+        scale: ns.scale,
+      });
+    }
+    return [];
+  }
+
+  return [];
 }
 
 // ============================================================================
@@ -1071,7 +1211,8 @@ function drawCruiseShip(ctx: CanvasRenderingContext2D, sim: SimState): void {
   ctx.quadraticCurveTo(20, 24 - wakePulse * 0.25, 42 + wakePulse * 0.4, 18);
   ctx.stroke();
 
-  const { spreadLevel, laserLevel } = ship.loadout;
+  const { spreadLevel, specialWeapon, specialLevel } = ship.loadout;
+  const activeSpecial = specialWeapon && specialLevel > 0 ? specialWeapon : null;
 
   // Muzzle launch glow above bow/funnel & wing cannons when firing (supports stacked weapons!)
   if (ship.muzzleFlash > 0) {
@@ -1085,26 +1226,43 @@ function drawCruiseShip(ctx: CanvasRenderingContext2D, sim: SimState): void {
         ctx.arc(0, -32, 9 * a + 3, 0, Math.PI * 2);
       }
       ctx.fill();
-    } else if (laserLevel === 0) {
+    } else if (!activeSpecial) {
       ctx.fillStyle = `rgba(250, 204, 21, ${a * 0.78})`;
       ctx.beginPath();
       ctx.arc(0, -31, 10 * a + 4, 0, Math.PI * 2);
       ctx.fill();
     }
-    if (laserLevel >= 1) {
+    if (activeSpecial === 'laser') {
       ctx.fillStyle = `rgba(56, 189, 248, ${a * 0.9})`;
       ctx.beginPath();
-      if (laserLevel >= 2) {
+      if (specialLevel >= 2) {
         ctx.arc(-11, -38, 10 * a + 3, 0, Math.PI * 2);
         ctx.arc(11, -38, 10 * a + 3, 0, Math.PI * 2);
+        if (specialLevel >= 3) ctx.arc(0, -40, 12 * a + 4, 0, Math.PI * 2);
       } else {
         ctx.arc(0, -38, 13 * a + 4, 0, Math.PI * 2);
       }
       ctx.fill();
+    } else if (activeSpecial === 'flash') {
+      ctx.fillStyle = `rgba(254, 240, 138, ${a * 0.95})`;
+      ctx.beginPath();
+      ctx.arc(0, -38, 15 * a + 5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (activeSpecial === 'torpedo') {
+      ctx.fillStyle = `rgba(249, 115, 22, ${a * 0.9})`;
+      ctx.beginPath();
+      ctx.arc(-20, -24, 9 * a + 3, 0, Math.PI * 2);
+      ctx.arc(20, -24, 9 * a + 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (activeSpecial === 'nikon') {
+      ctx.fillStyle = `rgba(255, 255, 255, ${a * 0.9})`;
+      ctx.beginPath();
+      ctx.arc(0, -38, 11 * a + 3, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
-  // EQUIPPED WEAPON DECK HARDWARE (both Spread & Laser mount simultaneously when stacked!)
+  // EQUIPPED WEAPON DECK HARDWARE (both Spread & active Special Weapon mount simultaneously!)
   if (spreadLevel >= 1) {
     // Dual gold/amber wing banana cannons mounted left and right of funnel
     for (const dir of [-1, 1]) {
@@ -1139,7 +1297,7 @@ function drawCruiseShip(ctx: CanvasRenderingContext2D, sim: SimState): void {
   ctx.fillStyle = '#EF4444';
   ctx.fillRect(-10.5, -24, 21, 3);
 
-  if (spreadLevel >= 2 && laserLevel === 0) {
+  if (spreadLevel >= 2 && !activeSpecial) {
     // Triple Spread golden center barrel crown atop funnel
     ctx.fillStyle = '#F59E0B';
     ctx.strokeStyle = '#FEF08A';
@@ -1150,24 +1308,24 @@ function drawCruiseShip(ctx: CanvasRenderingContext2D, sim: SimState): void {
     ctx.stroke();
   }
 
-  if (laserLevel >= 1) {
+  if (activeSpecial === 'laser') {
     // Glowing cyan-white piercing laser prism emitter(s) atop the funnel
     ctx.fillStyle = '#0284C7';
     ctx.strokeStyle = '#E0F2FE';
     ctx.lineWidth = 1.4;
-    if (laserLevel >= 2) {
-      // Twin Hyper-Laser emitter prongs
-      for (const lx of [-8.5, 8.5]) {
+    if (specialLevel >= 2) {
+      const prongXs = specialLevel >= 3 ? [-11, 0, 11] : [-8.5, 8.5];
+      for (const lx of prongXs) {
         ctx.beginPath();
-        ctx.moveTo(lx - 4, -28);
-        ctx.lineTo(lx, -41);
-        ctx.lineTo(lx + 4, -28);
+        ctx.moveTo(lx - 3.8, -28);
+        ctx.lineTo(lx, lx === 0 ? -43 : -40);
+        ctx.lineTo(lx + 3.8, -28);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = '#7DD3FC';
         ctx.beginPath();
-        ctx.arc(lx, -35.5, 2.3, 0, Math.PI * 2);
+        ctx.arc(lx, -35.5, 2.2, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#0284C7';
       }
@@ -1184,6 +1342,56 @@ function drawCruiseShip(ctx: CanvasRenderingContext2D, sim: SimState): void {
       ctx.arc(0, -35.5, 3, 0, Math.PI * 2);
       ctx.fill();
     }
+  } else if (activeSpecial === 'flash') {
+    // Studio Camera Flash Cannon speedlight housing atop funnel
+    ctx.fillStyle = '#1E293B';
+    ctx.strokeStyle = '#FEF08A';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-10, -40, 20, 11, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(-7.5, -38, 15, 5.5);
+    ctx.fillStyle = '#F59E0B';
+    ctx.fillRect(-6, -32, 12, 2);
+  } else if (activeSpecial === 'torpedo') {
+    // Twin naval homing torpedo launch tubes flanking the deck
+    for (const dir of [-1, 1]) {
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#FB7185';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(dir * 24 - 4.5, -24, 9, 14, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#F97316';
+      ctx.beginPath();
+      ctx.arc(dir * 24, -24, 3.6, Math.PI, 0);
+      ctx.fill();
+    }
+  } else if (activeSpecial === 'nikon') {
+    // Matte-black Nikon DSLR turret launcher atop the funnel with red grip & glowing lens
+    ctx.fillStyle = '#09090B';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(-11, -40, 22, 12, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = '#EF4444';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-7.5, -38);
+    ctx.lineTo(-7.5, -31);
+    ctx.stroke();
+    ctx.fillStyle = '#38BDF8';
+    ctx.strokeStyle = '#FACC15';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(2, -34, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   }
 
   // WHITE UPPER HULL / SUPERSTRUCTURE DECKS
@@ -1318,89 +1526,7 @@ function drawPowerUpDrop(
   drop: PowerUpDrop,
   elapsed: number
 ): void {
-  const isLaser = drop.kind === 'laser';
-  const isHeal = drop.kind === 'heal';
-  const pulse = 1 + Math.sin(elapsed * 8 + drop.phase) * 0.08;
-  const primary = isHeal ? '#10B981' : isLaser ? '#38BDF8' : '#FACC15';
-  const rim = isHeal ? '#A7F3D0' : isLaser ? '#E0F2FE' : '#FEF08A';
-  const fillBg = isHeal
-    ? 'rgba(6, 52, 38, 0.94)'
-    : isLaser
-    ? 'rgba(7, 42, 74, 0.94)'
-    : 'rgba(66, 32, 6, 0.94)';
-
-  ctx.save();
-  ctx.translate(drop.x, drop.y);
-
-  // Pulsing beacon ring so rare drop is unmistakable over blurred workspace
-  ctx.strokeStyle = primary;
-  ctx.globalAlpha = 0.45 + Math.sin(elapsed * 9 + drop.phase) * 0.25;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(0, 0, drop.radius + 5 * pulse, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-
-  // Rounded maritime supply capsule
-  ctx.scale(pulse, pulse);
-  ctx.fillStyle = fillBg;
-  ctx.strokeStyle = primary;
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.roundRect(-15, -15, 30, 30, 8);
-  ctx.fill();
-  ctx.stroke();
-
-  // Inner icon (non-hue-only affordance)
-  if (isHeal) {
-    // Crisp white hull-repair cross (+) emblem
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath();
-    ctx.roundRect(-3.2, -9.5, 6.4, 19, 1.5);
-    ctx.roundRect(-9.5, -3.2, 19, 6.4, 1.5);
-    ctx.fill();
-  } else if (isLaser) {
-    // Vertical piercing beam emblem
-    ctx.fillStyle = '#7DD3FC';
-    ctx.fillRect(-3.5, -10, 7, 20);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(-1.5, -10, 3, 20);
-    ctx.strokeStyle = rim;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(-7, -3);
-    ctx.lineTo(0, -10);
-    ctx.lineTo(7, -3);
-    ctx.stroke();
-  } else {
-    // Dual diverging spread chevrons emblem
-    ctx.strokeStyle = '#FACC15';
-    ctx.lineWidth = 2.6;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(-8, 7);
-    ctx.lineTo(-4, -7);
-    ctx.moveTo(8, 7);
-    ctx.lineTo(4, -7);
-    ctx.stroke();
-    ctx.fillStyle = '#FEF08A';
-    ctx.beginPath();
-    ctx.arc(-4, -7, 2.2, 0, Math.PI * 2);
-    ctx.arc(4, -7, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Crisp explicit text tag underneath capsule
-  const tag = isHeal ? 'HEAL' : isLaser ? 'LASER' : 'SPREAD';
-  ctx.font = '800 9px ui-sans-serif, system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#020617';
-  ctx.fillText(tag, 0.8, 25.8);
-  ctx.fillStyle = rim;
-  ctx.fillText(tag, 0, 25);
-
-  ctx.restore();
+  drawSpecialPowerUpCapsule(ctx, drop.x, drop.y, drop.kind, drop.radius, elapsed + drop.phase);
 }
 
 function drawSeaMonster(
@@ -2455,7 +2581,10 @@ function drawInkHazard(
       h.pulse,
       h.angle ?? h.pulse * 2.5,
       h.irisPaletteIndex ?? 0,
-      irisStamps
+      irisStamps,
+      h.hp,
+      h.maxHp,
+      h.hitFlashTimer ?? 0
     );
     return;
   }
@@ -2803,6 +2932,11 @@ function renderArena(
 
   drawLaserBeams(ctx, sim.lasers);
 
+  for (const sw of sim.flashShockwaves) {
+    const progress = 1 - Math.max(0, sw.life / sw.maxLife);
+    drawFlashShockwave(ctx, sw.x, sw.y, sw.maxRadius, progress);
+  }
+
   for (const drop of sim.powerUps) {
     drawPowerUpDrop(ctx, drop, sim.elapsed);
   }
@@ -2815,8 +2949,41 @@ function renderArena(
     drawBananaProjectile(ctx, b);
   }
 
+  // Render target-lock reticles on monsters tracked by active Homing Torpedoes
+  const lockedIds = new Set<number>();
+  for (const sp of sim.specialProjectiles) {
+    if (sp.kind === 'torpedo' && typeof sp.targetId === 'number') {
+      lockedIds.add(sp.targetId);
+    }
+  }
+
   for (const m of sim.monsters) {
     drawSeaMonster(ctx, m, sim.elapsed, bossSprites, irisStamps);
+    if ((m.slowTimer ?? 0) > 0 && m.kind !== 'boss') {
+      // Subtle dazzled camera-flash golden halo around slowed sea monsters
+      ctx.save();
+      ctx.strokeStyle = 'rgba(254, 240, 138, 0.78)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.radius + 6, sim.elapsed * 5, sim.elapsed * 5 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+    if (lockedIds.has(m.id)) {
+      drawTorpedoLockReticle(ctx, m.x, m.y, m.radius, sim.elapsed);
+    }
+  }
+
+  for (const sp of sim.specialProjectiles) {
+    if (sp.kind === 'nikon') {
+      drawNikonCameraProjectile(ctx, sp.x, sp.y, sp.vx, sp.vy, sp.angle, sp.scale, sim.elapsed);
+    } else if (sp.kind === 'flash') {
+      drawFlashCannonShell(ctx, sp.x, sp.y, sp.vx, sp.vy, sp.radius, sim.elapsed);
+    } else if (sp.kind === 'torpedo') {
+      drawHomingTorpedoProjectile(ctx, sp.x, sp.y, sp.vx, sp.vy, sim.elapsed);
+    }
   }
 
   drawCruiseShip(ctx, sim);
@@ -2941,7 +3108,8 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         prev.wave === sim.wave &&
         prev.hull === sim.hull &&
         prev.loadout.spreadLevel === sim.ship.loadout.spreadLevel &&
-        prev.loadout.laserLevel === sim.ship.loadout.laserLevel &&
+        prev.loadout.specialWeapon === sim.ship.loadout.specialWeapon &&
+        prev.loadout.specialLevel === sim.ship.loadout.specialLevel &&
         prev.status === sim.status &&
         prev.isNewBest === sim.isNewBest &&
         prev.monstersDefeated === sim.monstersDefeated &&
@@ -3299,20 +3467,88 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
     [awardPoints]
   );
 
+  const damageHazard = useCallback(
+    (sim: SimState, hazardIndex: number, dmg: number, overrideBurstColors?: string[]): boolean => {
+      const hz = sim.hazards[hazardIndex];
+      if (!hz) return false;
+
+      const isIris = hz.variant === 'iris';
+      const currentHp = isIris ? hz.hp ?? 1 : 1;
+      const res = applyHazardDamage(currentHp, dmg);
+
+      if (!res.broken && isIris) {
+        hz.hp = res.nextHp;
+        hz.hitFlashTimer = 0.14;
+        const pal =
+          IRIS_EYE_PALETTES[
+            ((hz.irisPaletteIndex ?? 0) % IRIS_EYE_PALETTES.length + IRIS_EYE_PALETTES.length) %
+              IRIS_EYE_PALETTES.length
+          ];
+        addBurstParticles(
+          sim,
+          hz.x,
+          hz.y,
+          4,
+          overrideBurstColors ?? ['#FFFFFF', pal.midFiber, pal.collarette],
+          'circle',
+          0.62
+        );
+        return false;
+      }
+
+      sim.hazards.splice(hazardIndex, 1);
+      const pts = isIris ? 50 : 25;
+      awardPoints(sim, pts);
+
+      let burstColors: string[];
+      let popupColor = '#F5D0FE';
+      if (isIris) {
+        const pal =
+          IRIS_EYE_PALETTES[
+            ((hz.irisPaletteIndex ?? 0) % IRIS_EYE_PALETTES.length + IRIS_EYE_PALETTES.length) %
+              IRIS_EYE_PALETTES.length
+          ];
+        burstColors = [pal.outerFiber, pal.midFiber, pal.collarette, '#FFFFFF'];
+        popupColor = pal.spark;
+        addSplashRing(sim, hz.x, hz.y, pal.midFiber, hz.radius + 14);
+      } else if (hz.variant === 'enemy_banana') {
+        burstColors = ['#FACC15', '#FB7185', '#FFFFFF'];
+        popupColor = '#FDA4AF';
+      } else if (hz.variant === 'star') {
+        burstColors = ['#FDE047', '#FB7185', '#FFFFFF'];
+        popupColor = '#FDE047';
+      } else if (hz.variant === 'spit') {
+        burstColors = ['#34D399', '#67E8F9', '#FFFFFF'];
+        popupColor = '#6EE7B7';
+      } else {
+        burstColors = ['#E879F9', '#FACC15', '#FFFFFF'];
+      }
+      addBurstParticles(
+        sim,
+        hz.x,
+        hz.y,
+        isIris ? 12 : 7,
+        overrideBurstColors ?? burstColors,
+        isIris ? 'circle' : 'peel',
+        isIris ? 1.05 : 0.78
+      );
+      addPopup(sim, hz.x, hz.y - 8, isIris ? `+${pts} SHATTER!` : `+${pts}`, popupColor);
+      return true;
+    },
+    [awardPoints]
+  );
+
   const triggerWeaponFire = useCallback(
     (sim: SimState) => {
       const firedBeams = fireStackedWeapons(sim);
       if (firedBeams.length === 0) return;
 
       for (const beam of firedBeams) {
-        // Piercing laser vaporizes aligned ink hazards cleanly
+        // Piercing laser chips armored Iris orbs (2 HP) and vaporizes regular 1-HP hazards cleanly
         for (let hi = sim.hazards.length - 1; hi >= 0; hi--) {
           const hz = sim.hazards[hi];
           if (hz.y < sim.ship.y - 12 && Math.abs(hz.x - beam.x) <= beam.halfWidth + hz.radius) {
-            sim.hazards.splice(hi, 1);
-            awardPoints(sim, 25);
-            addBurstParticles(sim, hz.x, hz.y, 6, ['#38BDF8', '#E0F2FE', '#FACC15'], 'circle', 0.8);
-            addPopup(sim, hz.x, hz.y - 8, '+25', '#7DD3FC');
+            damageHazard(sim, hi, Math.min(2, beam.damage), ['#38BDF8', '#E0F2FE', '#FACC15']);
           }
         }
 
@@ -3357,7 +3593,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         if (sim.victoryDelay > 0) break;
       }
     },
-    [applyMonsterHit, awardPoints]
+    [applyMonsterHit, damageHazard]
   );
 
   const stepSimulation = useCallback(
@@ -3376,6 +3612,13 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         sim.lasers[i].life -= dt;
         if (sim.lasers[i].life <= 0) {
           sim.lasers.splice(i, 1);
+        }
+      }
+
+      for (let i = sim.flashShockwaves.length - 1; i >= 0; i--) {
+        sim.flashShockwaves[i].life -= dt;
+        if (sim.flashShockwaves[i].life <= 0) {
+          sim.flashShockwaves.splice(i, 1);
         }
       }
 
@@ -3513,12 +3756,225 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         }
       }
 
-      // Advance Boss ink, kraken & shooting-star hazards
+      // Advance Special Weapon Projectiles (Camera Flash Cannon · Homing Torpedoes · Black NIKON DSLR)
+      const specialSpawns: SeaMonster[] = [];
+      for (let si = sim.specialProjectiles.length - 1; si >= 0; si--) {
+        const sp = sim.specialProjectiles[si];
+
+        if (sp.kind === 'torpedo') {
+          // Acquire or validate closest live monster target above bottom line
+          let target =
+            typeof sp.targetId === 'number'
+              ? sim.monsters.find((m) => m.id === sp.targetId && (m.splitInvuln ?? 0) <= 0)
+              : undefined;
+          if (!target && sim.monsters.length > 0) {
+            let bestDist = Infinity;
+            for (const cand of sim.monsters) {
+              if ((cand.splitInvuln ?? 0) > 0) continue;
+              const d = Math.hypot(cand.x - sp.x, cand.y - sp.y);
+              if (d < bestDist) {
+                bestDist = d;
+                target = cand;
+              }
+            }
+            sp.targetId = target ? target.id : null;
+          }
+
+          if (target) {
+            const desiredAngle = Math.atan2(target.y - sp.y, target.x - sp.x);
+            const curAngle = Math.atan2(sp.vy, sp.vx);
+            let delta = desiredAngle - curAngle;
+            while (delta > Math.PI) delta -= Math.PI * 2;
+            while (delta < -Math.PI) delta += Math.PI * 2;
+            const maxTurn = (sp.turnRate ?? 5.2) * dt;
+            const nextAngle = curAngle + Math.max(-maxTurn, Math.min(maxTurn, delta));
+            const spd = sp.speed ?? 480;
+            sp.vx = Math.cos(nextAngle) * spd;
+            sp.vy = Math.sin(nextAngle) * spd;
+            sp.angle = nextAngle;
+          }
+        }
+
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        if (sp.spin) {
+          sp.angle += sp.spin * dt;
+        }
+
+        if (sp.y < -56 || sp.y > H + 46 || sp.x < -56 || sp.x > W + 56) {
+          sim.specialProjectiles.splice(si, 1);
+          continue;
+        }
+
+        let consumed = false;
+
+        if (sp.kind === 'flash') {
+          // Detonate Camera Flash Cannon shell on monster hit OR armored Iris orb hit
+          let hitMonsterIdx = -1;
+          for (let mi = sim.monsters.length - 1; mi >= 0; mi--) {
+            const m = sim.monsters[mi];
+            if ((m.splitInvuln ?? 0) > 0) continue;
+            const dx = sp.x - m.x;
+            const dy = sp.y - m.y;
+            const rr = sp.radius + m.radius;
+            if (dx * dx + dy * dy <= rr * rr) {
+              hitMonsterIdx = mi;
+              break;
+            }
+          }
+          let hitIrisIdx = -1;
+          if (hitMonsterIdx < 0) {
+            for (let hi = sim.hazards.length - 1; hi >= 0; hi--) {
+              const hz = sim.hazards[hi];
+              const dx = sp.x - hz.x;
+              const dy = sp.y - hz.y;
+              const rr = sp.radius + hz.radius;
+              if (dx * dx + dy * dy <= rr * rr) {
+                hitIrisIdx = hi;
+                break;
+              }
+            }
+          }
+
+          if (hitMonsterIdx >= 0 || hitIrisIdx >= 0) {
+            const blastR = sp.splashRadius ?? 104;
+            const splashDmg = sp.splashDamage ?? 2;
+            const slowDur = sp.slowDuration ?? 1.4;
+            sim.flashShockwaves.push({
+              x: sp.x,
+              y: sp.y,
+              maxRadius: blastR,
+              life: 0.34,
+              maxLife: 0.34,
+            });
+            addBurstParticles(sim, sp.x, sp.y, 14, ['#FFFFFF', '#FEF08A', '#F59E0B'], 'circle', 1.25);
+
+            const primaryMonsterId = hitMonsterIdx >= 0 ? sim.monsters[hitMonsterIdx]?.id : null;
+            for (let mi = sim.monsters.length - 1; mi >= 0; mi--) {
+              const m = sim.monsters[mi];
+              const dist = Math.hypot(m.x - sp.x, m.y - sp.y);
+              if (dist <= blastR + m.radius) {
+                const isPrimary = m.id === primaryMonsterId;
+                if (m.kind !== 'boss') {
+                  m.slowTimer = Math.max(m.slowTimer ?? 0, slowDur);
+                }
+                applyMonsterHit(
+                  sim,
+                  m,
+                  mi,
+                  isPrimary ? sp.damage : splashDmg,
+                  sp.x,
+                  sp.y,
+                  specialSpawns
+                );
+                if (sim.victoryDelay > 0) break;
+              }
+            }
+            for (let hi = sim.hazards.length - 1; hi >= 0; hi--) {
+              const hz = sim.hazards[hi];
+              const dist = Math.hypot(hz.x - sp.x, hz.y - sp.y);
+              if (dist <= blastR + hz.radius) {
+                damageHazard(sim, hi, splashDmg, ['#FFFFFF', '#FEF08A', '#F59E0B']);
+              }
+            }
+
+            sim.specialProjectiles.splice(si, 1);
+            consumed = true;
+          }
+        } else if (sp.kind === 'torpedo') {
+          // Homing Torpedo impact on monsters
+          for (let mi = sim.monsters.length - 1; mi >= 0; mi--) {
+            const m = sim.monsters[mi];
+            if ((m.splitInvuln ?? 0) > 0) continue;
+            const dx = sp.x - m.x;
+            const dy = sp.y - m.y;
+            const rr = sp.radius + m.radius;
+            if (dx * dx + dy * dy <= rr * rr) {
+              addSplashRing(sim, sp.x, sp.y, '#F97316', 32);
+              addBurstParticles(sim, sp.x, sp.y, 12, ['#F97316', '#FACC15', '#FFFFFF'], 'circle', 1.15);
+              applyMonsterHit(sim, m, mi, sp.damage, sp.x, sp.y, specialSpawns);
+              sim.specialProjectiles.splice(si, 1);
+              consumed = true;
+              break;
+            }
+          }
+          // Torpedo can also slam into armored Iris orbs
+          if (!consumed) {
+            for (let hi = sim.hazards.length - 1; hi >= 0; hi--) {
+              const hz = sim.hazards[hi];
+              if (hz.variant !== 'iris') continue;
+              const dx = sp.x - hz.x;
+              const dy = sp.y - hz.y;
+              const rr = sp.radius + hz.radius;
+              if (dx * dx + dy * dy <= rr * rr) {
+                addSplashRing(sim, sp.x, sp.y, '#F97316', 24);
+                damageHazard(sim, hi, 2, ['#F97316', '#FEF08A', '#FFFFFF']);
+                sim.specialProjectiles.splice(si, 1);
+                consumed = true;
+                break;
+              }
+            }
+          }
+        } else if (sp.kind === 'nikon') {
+          // Heavy spinning Black NIKON DSLR camera smashes & pierces multiple monsters + cracks Iris orbs!
+          const hitIds = sp.hitIds ?? (sp.hitIds = []);
+          for (let mi = sim.monsters.length - 1; mi >= 0; mi--) {
+            const m = sim.monsters[mi];
+            if ((m.splitInvuln ?? 0) > 0 || hitIds.includes(m.id)) continue;
+            const dx = sp.x - m.x;
+            const dy = sp.y - m.y;
+            const rr = sp.radius + m.radius;
+            if (dx * dx + dy * dy <= rr * rr) {
+              hitIds.push(m.id);
+              addSplashRing(sim, sp.x, sp.y, '#FFFFFF', 28);
+              addBurstParticles(sim, sp.x, sp.y, 10, ['#FFFFFF', '#EF4444', '#FACC15'], 'circle', 1.05);
+              applyMonsterHit(sim, m, mi, sp.damage, sp.x, sp.y, specialSpawns);
+              sp.pierceLeft = (sp.pierceLeft ?? 1) - 1;
+              if (sp.pierceLeft <= 0 || sim.victoryDelay > 0) {
+                sim.specialProjectiles.splice(si, 1);
+                consumed = true;
+                break;
+              }
+            }
+          }
+          // Heavy DSLR direct smash deals 3 armor-cracking damage to Iris Eye Art orbs & clears minor hazards!
+          if (!consumed) {
+            for (let hi = sim.hazards.length - 1; hi >= 0; hi--) {
+              const hz = sim.hazards[hi];
+              const dx = sp.x - hz.x;
+              const dy = sp.y - hz.y;
+              const rr = sp.radius + hz.radius;
+              if (dx * dx + dy * dy <= rr * rr) {
+                addSplashRing(sim, sp.x, sp.y, '#FFFFFF', 24);
+                damageHazard(sim, hi, 3, ['#FFFFFF', '#EF4444', '#38BDF8']);
+                sp.pierceLeft = (sp.pierceLeft ?? 1) - 1;
+                if (sp.pierceLeft <= 0) {
+                  sim.specialProjectiles.splice(si, 1);
+                  consumed = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        if (sim.victoryDelay > 0) break;
+        if (consumed) continue;
+      }
+      if (specialSpawns.length > 0 && sim.victoryDelay <= 0) {
+        sim.monsters.push(...specialSpawns);
+      }
+      if (sim.victoryDelay > 0) return;
+
+      // Advance Boss ink, kraken, shooting-star & armored Iris Eye Art hazards
       for (let i = sim.hazards.length - 1; i >= 0; i--) {
         const hz = sim.hazards[i];
         hz.x += hz.vx * dt;
         hz.y += hz.vy * dt;
         hz.pulse += dt;
+        if (hz.hitFlashTimer && hz.hitFlashTimer > 0) {
+          hz.hitFlashTimer = Math.max(0, hz.hitFlashTimer - dt);
+        }
         if (hz.spin) {
           hz.angle = (hz.angle ?? 0) + hz.spin * dt;
         }
@@ -3531,34 +3987,10 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
           const rr = b.radius + hz.radius;
           if (dx * dx + dy * dy <= rr * rr) {
             sim.bananas.splice(bi, 1);
-            sim.hazards.splice(i, 1);
-            awardPoints(sim, 25);
-            let burstColors: string[];
-            let popupColor = '#F5D0FE';
-            if (hz.variant === 'iris') {
-              const pal =
-                IRIS_EYE_PALETTES[
-                  ((hz.irisPaletteIndex ?? 0) % IRIS_EYE_PALETTES.length + IRIS_EYE_PALETTES.length) %
-                    IRIS_EYE_PALETTES.length
-                ];
-              burstColors = [pal.outerFiber, pal.midFiber, pal.collarette, '#FFFFFF'];
-              popupColor = pal.spark;
-            } else if (hz.variant === 'enemy_banana') {
-              burstColors = ['#FACC15', '#FB7185', '#FFFFFF'];
-              popupColor = '#FDA4AF';
-            } else if (hz.variant === 'star') {
-              burstColors = ['#FDE047', '#FB7185', '#FFFFFF'];
-              popupColor = '#FDE047';
-            } else if (hz.variant === 'spit') {
-              burstColors = ['#34D399', '#67E8F9', '#FFFFFF'];
-              popupColor = '#6EE7B7';
-            } else {
-              burstColors = ['#E879F9', '#FACC15', '#FFFFFF'];
+            if (damageHazard(sim, i, 1)) {
+              shotDown = true;
+              break;
             }
-            addBurstParticles(sim, hz.x, hz.y, 7, burstColors, 'peel', 0.78);
-            addPopup(sim, hz.x, hz.y - 8, '+25', popupColor);
-            shotDown = true;
-            break;
           }
         }
         if (shotDown) continue;
@@ -4189,6 +4621,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                     activeHand,
                   });
 
+                  const irisMaxHp = getIrisOrbMaxHp(isMut);
                   for (const spec of irisSpecs) {
                     sim.hazards.push({
                       x: spec.x,
@@ -4201,6 +4634,9 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
                       angle: Math.random() * Math.PI * 2,
                       spin: spec.spin,
                       irisPaletteIndex: spec.irisPaletteIndex,
+                      hp: irisMaxHp,
+                      maxHp: irisMaxHp,
+                      hitFlashTimer: 0,
                     });
                   }
 
@@ -4725,8 +5161,13 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             }
           }
         } else {
-          // Regular endurance stage sea monsters (with deeper-stage bio-spit attacks)
-          m.y += m.vy * dt;
+          // Regular endurance stage sea monsters (slowed briefly when dazzled by Camera Flash Cannon)
+          let speedMult = 1;
+          if (m.slowTimer && m.slowTimer > 0) {
+            m.slowTimer = Math.max(0, m.slowTimer - dt);
+            speedMult = 0.46;
+          }
+          m.y += m.vy * speedMult * dt;
           m.x = m.baseX + Math.sin(sim.elapsed * m.swayFreq + m.phase) * m.swayAmp;
           m.x = Math.max(m.radius + 14, Math.min(W - m.radius - 14, m.x));
 
@@ -4855,7 +5296,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         }
       }
     },
-    [applyMonsterHit, awardPoints, damageHull, triggerWeaponFire]
+    [applyMonsterHit, awardPoints, damageHazard, damageHull, triggerWeaponFire]
   );
 
   const startLoop = useCallback(() => {
@@ -4910,8 +5351,9 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         const weaponParam = qs.get('bananaWeapon');
         if (weaponParam === 'twin') {
           fresh.ship.loadout.spreadLevel = 1;
-        } else if (weaponParam === 'laser') {
-          fresh.ship.loadout.laserLevel = 1;
+        } else if (isSpecialWeaponType(weaponParam)) {
+          fresh.ship.loadout.specialWeapon = weaponParam;
+          fresh.ship.loadout.specialLevel = 1;
         }
         const spreadParam = qs.get('bananaSpread');
         const parsedSpread = spreadParam ? parseInt(spreadParam, 10) : -1;
@@ -4920,8 +5362,18 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         }
         const laserParam = qs.get('bananaLaser');
         const parsedLaser = laserParam ? parseInt(laserParam, 10) : -1;
-        if (parsedLaser === 1 || parsedLaser === 2) {
-          fresh.ship.loadout.laserLevel = parsedLaser as LaserLevel;
+        if (parsedLaser >= 1 && parsedLaser <= 3) {
+          fresh.ship.loadout.specialWeapon = 'laser';
+          fresh.ship.loadout.specialLevel = parsedLaser as SpecialLevel;
+        }
+        const specialParam = qs.get('bananaSpecial');
+        if (isSpecialWeaponType(specialParam)) {
+          fresh.ship.loadout.specialWeapon = specialParam;
+          const lvParam = qs.get('bananaSpecialLv');
+          const parsedLv = lvParam ? parseInt(lvParam, 10) : 1;
+          fresh.ship.loadout.specialLevel = (
+            parsedLv >= 1 && parsedLv <= 3 ? parsedLv : 1
+          ) as SpecialLevel;
         }
         const hullParam = qs.get('bananaHull');
         const parsedHull = hullParam ? parseInt(hullParam, 10) : -1;
@@ -4935,7 +5387,11 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
         }
         forceIris = qs.get('bananaIris') === '1';
         const dropParam = qs.get('bananaDrop');
-        if (dropParam === 'twin' || dropParam === 'laser' || dropParam === 'heal') {
+        if (
+          dropParam === 'twin' ||
+          dropParam === 'heal' ||
+          isSpecialWeaponType(dropParam)
+        ) {
           fresh.powerUps.push({
             id: fresh.nextEntityId++,
             x: w * 0.62,
@@ -4943,7 +5399,7 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
             baseX: w * 0.62,
             vy: 42,
             phase: 0,
-            kind: dropParam,
+            kind: dropParam as PowerUpKind,
             radius: 17,
           });
         }
@@ -5442,10 +5898,14 @@ export const BananaBroadsideModal: React.FC<BananaBroadsideModalProps> = ({
               className="font-semibold text-[11.5px] whitespace-nowrap"
               style={{
                 color:
-                  hud.loadout.spreadLevel > 0 && hud.loadout.laserLevel > 0
+                  hud.loadout.specialWeapon === 'laser' && hud.loadout.specialLevel > 0
                     ? '#67E8F9'
-                    : hud.loadout.laserLevel > 0
-                    ? '#38BDF8'
+                    : hud.loadout.specialWeapon === 'flash' && hud.loadout.specialLevel > 0
+                    ? '#FEF08A'
+                    : hud.loadout.specialWeapon === 'torpedo' && hud.loadout.specialLevel > 0
+                    ? '#FDBA74'
+                    : hud.loadout.specialWeapon === 'nikon' && hud.loadout.specialLevel > 0
+                    ? '#FFFFFF'
                     : hud.loadout.spreadLevel > 0
                     ? '#FACC15'
                     : '#CBD5E1',

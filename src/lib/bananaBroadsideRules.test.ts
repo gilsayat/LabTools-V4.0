@@ -1,15 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALL_SPECIAL_WEAPONS,
   DEFAULT_LOADOUT,
   DEWA_SPLIT_TIERS,
   GIL_MAX_HP,
   GRAFFI_MAX_HP,
   IRIS_EYE_PALETTES,
+  IRIS_ORB_HP_MUTATED,
+  IRIS_ORB_HP_STANDARD,
   MAX_STAGES,
   MUTATED_DEWA_SPLIT_TIERS,
   MUTATED_GIL_MAX_HP,
   MUTATED_GRAFFI_MAX_HP,
+  applyHazardDamage,
   applyPowerUpPickup,
   evaluatePowerUpDrop,
   getBananaHintSchedule,
@@ -18,10 +22,14 @@ import {
   getBossStageConfig,
   getDewaCounterBananaSpec,
   getDewaSplitChildren,
+  getFlashCannonSpecs,
   getGilFeastHealAmount,
   getGraffiHandIrisBarrageSpecs,
+  getHomingTorpedoSpecs,
+  getIrisOrbMaxHp,
   getLaserBeamSpecs,
   getLoadoutDisplayLabel,
+  getNikonCameraSpecs,
   getRegularStageBlueprint,
   getStarfishVolleySpecs,
   parseBananaSave,
@@ -294,13 +302,13 @@ test('Graffi Star starbursts, comets, and arena-wide curtains keep clean dodgeab
   }
 });
 
-test('Save & Continue serializer and parser preserve state and reject corrupted saves', () => {
+test('Save & Continue serializer and parser preserve v2 special loadout, migrate legacy v1 laserLevel, and reject corrupted saves', () => {
   const raw = serializeBananaSave({
     wave: 42,
     score: 128450,
     hull: 4,
     maxHull: 5,
-    loadout: { spreadLevel: 2, laserLevel: 1 },
+    loadout: { spreadLevel: 2, specialWeapon: 'nikon', specialLevel: 3 },
     monstersDefeated: 318,
     savedAt: '2026-12-02T08:00:00.000Z',
   });
@@ -309,8 +317,23 @@ test('Save & Continue serializer and parser preserve state and reject corrupted 
   assert.equal(parsed.wave, 42);
   assert.equal(parsed.score, 128450);
   assert.equal(parsed.hull, 4);
-  assert.deepEqual(parsed.loadout, { spreadLevel: 2, laserLevel: 1 });
+  assert.deepEqual(parsed.loadout, { spreadLevel: 2, specialWeapon: 'nikon', specialLevel: 3 });
   assert.equal(parsed.monstersDefeated, 318);
+
+  // Backward-compatible v1 save migration (laserLevel -> specialWeapon: 'laser')
+  const legacyRaw = JSON.stringify({
+    version: 1,
+    wave: 25,
+    score: 50000,
+    hull: 3,
+    maxHull: 5,
+    loadout: { spreadLevel: 1, laserLevel: 2 },
+    monstersDefeated: 120,
+    savedAt: '2026-12-01T12:00:00.000Z',
+  });
+  const migrated = parseBananaSave(legacyRaw);
+  assert.ok(migrated);
+  assert.deepEqual(migrated.loadout, { spreadLevel: 1, specialWeapon: 'laser', specialLevel: 2 });
 
   assert.equal(parseBananaSave(null), null);
   assert.equal(parseBananaSave('{bad json'), null);
@@ -318,18 +341,94 @@ test('Save & Continue serializer and parser preserve state and reject corrupted 
   assert.equal(parseBananaSave(JSON.stringify({ wave: 0 })), null);
 });
 
-test('Power-ups stack, heal restores hull, and damage resets weapons', () => {
+test('Special weapons stack with normal bananas, upgrade Lv 1-3 on same, and swap at Lv 1 on different special', () => {
+  assert.equal(ALL_SPECIAL_WEAPONS.length, 4);
+
+  // Upgrade normal banana spread to Twin -> stack with Laser Lv1 -> Laser Lv2 -> Laser Lv3
   const s1 = applyPowerUpPickup({ loadout: DEFAULT_LOADOUT, hull: 5, maxHull: 5, kind: 'twin' });
-  assert.deepEqual(s1.nextLoadout, { spreadLevel: 1, laserLevel: 0 });
+  assert.deepEqual(s1.nextLoadout, { spreadLevel: 1, specialWeapon: null, specialLevel: 0 });
+
   const s2 = applyPowerUpPickup({ loadout: s1.nextLoadout, hull: 5, maxHull: 5, kind: 'laser' });
-  assert.deepEqual(s2.nextLoadout, { spreadLevel: 1, laserLevel: 1 });
-  assert.equal(getLoadoutDisplayLabel(s2.nextLoadout), 'Twin+Laser');
+  assert.deepEqual(s2.nextLoadout, { spreadLevel: 1, specialWeapon: 'laser', specialLevel: 1 });
+  assert.equal(getLoadoutDisplayLabel(s2.nextLoadout), 'Twin + Laser Lv1');
 
-  const healed = applyPowerUpPickup({ loadout: s2.nextLoadout, hull: 3, maxHull: 5, kind: 'heal' });
+  const s3 = applyPowerUpPickup({ loadout: s2.nextLoadout, hull: 5, maxHull: 5, kind: 'laser' });
+  assert.deepEqual(s3.nextLoadout, { spreadLevel: 1, specialWeapon: 'laser', specialLevel: 2 });
+
+  const s4 = applyPowerUpPickup({ loadout: s3.nextLoadout, hull: 5, maxHull: 5, kind: 'laser' });
+  assert.deepEqual(s4.nextLoadout, { spreadLevel: 1, specialWeapon: 'laser', specialLevel: 3 });
+
+  // Duplicate at Lv 3 awards +250 bonus points without overflowing level
+  const s4Max = applyPowerUpPickup({ loadout: s4.nextLoadout, hull: 5, maxHull: 5, kind: 'laser' });
+  assert.equal(s4Max.bonusPoints, 250);
+  assert.equal(s4Max.nextLoadout.specialLevel, 3);
+
+  // Catching a DIFFERENT special weapon (Nikon DSLR) swaps to Nikon Lv 1 while preserving Twin bananas!
+  const swappedNikon = applyPowerUpPickup({
+    loadout: s4.nextLoadout,
+    hull: 5,
+    maxHull: 5,
+    kind: 'nikon',
+  });
+  assert.deepEqual(swappedNikon.nextLoadout, {
+    spreadLevel: 1,
+    specialWeapon: 'nikon',
+    specialLevel: 1,
+  });
+  assert.ok(swappedNikon.popupText.includes('SWAP'));
+  assert.equal(getLoadoutDisplayLabel(swappedNikon.nextLoadout), 'Twin + Nikon Lv1');
+
+  // Catching Twin again upgrades bananas to Triple while keeping Nikon Lv1
+  const tripleNikon = applyPowerUpPickup({
+    loadout: swappedNikon.nextLoadout,
+    hull: 5,
+    maxHull: 5,
+    kind: 'twin',
+  });
+  assert.deepEqual(tripleNikon.nextLoadout, {
+    spreadLevel: 2,
+    specialWeapon: 'nikon',
+    specialLevel: 1,
+  });
+
+  // Catching Nikon again upgrades to Lv 2 -> Lv 3
+  const nikonLv2 = applyPowerUpPickup({ loadout: tripleNikon.nextLoadout, hull: 5, maxHull: 5, kind: 'nikon' });
+  const nikonLv3 = applyPowerUpPickup({ loadout: nikonLv2.nextLoadout, hull: 5, maxHull: 5, kind: 'nikon' });
+  assert.equal(getLoadoutDisplayLabel(nikonLv3.nextLoadout), 'Triple + Nikon Lv3');
+
+  // Swapping to Camera Flash Cannon resets specialLevel to Lv 1, keeps Triple bananas
+  const swappedFlash = applyPowerUpPickup({
+    loadout: nikonLv3.nextLoadout,
+    hull: 5,
+    maxHull: 5,
+    kind: 'flash',
+  });
+  assert.deepEqual(swappedFlash.nextLoadout, {
+    spreadLevel: 2,
+    specialWeapon: 'flash',
+    specialLevel: 1,
+  });
+
+  // Swapping to Homing Torpedoes resets specialLevel to Lv 1, keeps Triple bananas
+  const swappedTorpedo = applyPowerUpPickup({
+    loadout: swappedFlash.nextLoadout,
+    hull: 5,
+    maxHull: 5,
+    kind: 'torpedo',
+  });
+  assert.deepEqual(swappedTorpedo.nextLoadout, {
+    spreadLevel: 2,
+    specialWeapon: 'torpedo',
+    specialLevel: 1,
+  });
+
+  // Heal restores hull without touching weapons
+  const healed = applyPowerUpPickup({ loadout: swappedTorpedo.nextLoadout, hull: 3, maxHull: 5, kind: 'heal' });
   assert.equal(healed.nextHull, 4);
-  assert.deepEqual(healed.nextLoadout, s2.nextLoadout);
+  assert.deepEqual(healed.nextLoadout, swappedTorpedo.nextLoadout);
 
-  const drop = evaluatePowerUpDrop({
+  // Drop evaluator drops heal when damaged and covers all 4 specials across kindRoll
+  const healDrop = evaluatePowerUpDrop({
     source: 'monster',
     activeDropCount: 0,
     dropCooldown: 0,
@@ -339,14 +438,42 @@ test('Power-ups stack, heal restores hull, and damage resets weapons', () => {
     roll: 0.02,
     kindRoll: 0.1,
   });
-  assert.equal(drop, 'heal');
+  assert.equal(healDrop, 'heal');
 
-  const afterHit = resolveLoadoutOnHullDamage(s2.nextLoadout);
+  const seenSpecials = new Set<string>();
+  for (let i = 0; i < 40; i++) {
+    const d = evaluatePowerUpDrop({
+      source: 'boss_defeat',
+      activeDropCount: 0,
+      dropCooldown: 0,
+      loadout: DEFAULT_LOADOUT,
+      hull: 5,
+      maxHull: 5,
+      roll: 0.05,
+      kindRoll: i / 40,
+    });
+    if (d && d !== 'twin' && d !== 'heal') seenSpecials.add(d);
+  }
+  assert.equal(seenSpecials.size, 4);
+
+  // Hull damage resets loadout to Standard
+  const afterHit = resolveLoadoutOnHullDamage(swappedTorpedo.nextLoadout);
   assert.equal(afterHit.lostWeapon, true);
   assert.deepEqual(afterHit.nextLoadout, DEFAULT_LOADOUT);
 
+  // Launch specs scale Lv 1 -> Lv 2 -> Lv 3 for all 4 special weapons
   assert.equal(getBananaLaunchSpecs(2, 400, 600).length, 3);
+  assert.equal(getLaserBeamSpecs(1, 400).length, 1);
   assert.equal(getLaserBeamSpecs(2, 400).length, 2);
+  assert.equal(getLaserBeamSpecs(3, 400).length, 3);
+  assert.equal(getFlashCannonSpecs(1, 400, 600).length, 1);
+  assert.equal(getFlashCannonSpecs(3, 400, 600).length, 3);
+  assert.equal(getHomingTorpedoSpecs(1, 400, 600).length, 1);
+  assert.equal(getHomingTorpedoSpecs(3, 400, 600).length, 3);
+  assert.equal(getNikonCameraSpecs(1, 400, 600).length, 1);
+  assert.equal(getNikonCameraSpecs(3, 400, 600).length, 3);
+  assert.ok(getNikonCameraSpecs(3, 400, 600)[1].pierceCount >= 4);
+
   const res = resolvePiercingLaserTargets(300, 12, 600, [
     { id: 1, x: 300, y: 200, radius: 20 },
     { id: 2, x: 300, y: 120, radius: 20, shielded: true },
@@ -357,4 +484,33 @@ test('Power-ups stack, heal restores hull, and damage resets weapons', () => {
   const sched = getBananaHintSchedule(10000);
   assert.equal(sched.respawnDelayMs, 10000);
   assert.ok(sched.showDelayMs < sched.fadeOutStartMs);
+});
+
+test('Graffi Star Iris Eye Art orbs are extra tanky (8 HP standard, 12 HP mutated)', () => {
+  assert.equal(IRIS_ORB_HP_STANDARD, 8);
+  assert.equal(IRIS_ORB_HP_MUTATED, 12);
+  assert.equal(getIrisOrbMaxHp(false), 8);
+  assert.equal(getIrisOrbMaxHp(true), 12);
+
+  // Standard Iris survives 7 banana hits and shatters on the 8th
+  let hp = getIrisOrbMaxHp(false);
+  for (let i = 0; i < 7; i++) {
+    const r = applyHazardDamage(hp, 1);
+    assert.equal(r.broken, false);
+    hp = r.nextHp;
+  }
+  assert.equal(hp, 1);
+  const finalStd = applyHazardDamage(hp, 1);
+  assert.equal(finalStd.broken, true);
+  assert.equal(finalStd.nextHp, 0);
+
+  // Mutated Iris takes 12 hits of 1 dmg (or 4 hits of 3 dmg Nikon DSLR)
+  let mutHp = getIrisOrbMaxHp(true);
+  for (let i = 0; i < 3; i++) {
+    const r = applyHazardDamage(mutHp, 3);
+    assert.equal(r.broken, false);
+    mutHp = r.nextHp;
+  }
+  assert.equal(mutHp, 3);
+  assert.equal(applyHazardDamage(mutHp, 3).broken, true);
 });

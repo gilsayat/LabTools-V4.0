@@ -509,7 +509,7 @@ export default function App() {
     (
       title: string,
       message: string,
-      variant: 'info' | 'warning' | 'error' = 'info',
+      variant: 'info' | 'success' | 'warning' | 'error' = 'info',
       extra?: { ticketPreview?: string; ticketFileName?: string }
     ) => {
       setPrompt({
@@ -1284,13 +1284,7 @@ export default function App() {
               'Print Job Created',
               res?.message ||
                 `${itemsToPrint.length} file(s) successfully dispatched to ${selectedMachine} (Order #${res?.orderId}).`,
-              'info',
-              res?.ticketPayload
-                ? {
-                    ticketPreview: res.ticketPayload,
-                    ticketFileName: res.ticketFileName || `${res.orderId}.txt`,
-                  }
-                : undefined
+              'success'
             );
           })
           .catch((err: Error) => {
@@ -1340,11 +1334,7 @@ export default function App() {
       showAlert(
         'Print Job Created',
         `${itemsToPrint.length} file(s) successfully dispatched to ${selectedMachine} (Order #${orderId}).${hybridNote}`,
-        'info',
-        {
-          ticketPreview: ticketPayload,
-          ticketFileName: `${orderId}.txt`,
-        }
+        'success'
       );
     },
     [allocateOrderId, config, isNativeDesktop, logHistoryRecord, showAlert]
@@ -1724,13 +1714,7 @@ export default function App() {
             '8x10 Canvas Copy Dispatched',
             res?.message ||
               `Dispatched ${items.length} 8x10 canvas copy print(s) as Order #${res?.orderId} to ${config.SelectedMachine}.`,
-            'info',
-            res?.ticketPayload
-              ? {
-                  ticketPreview: res.ticketPayload,
-                  ticketFileName: res.ticketFileName || `${res.orderId}.txt`,
-                }
-              : undefined
+            'success'
           );
         })
         .catch((err: Error) => {
@@ -1771,11 +1755,7 @@ export default function App() {
     showAlert(
       '8x10 Canvas Copy Dispatched',
       `Dispatched ${items.length} 8x10 canvas copy print(s) as Order #${orderId} to ${config.SelectedMachine}.`,
-      'info',
-      {
-        ticketPreview: ticketPayload,
-        ticketFileName: `${orderId}.txt`,
-      }
+      'success'
     );
   };
 
@@ -2037,13 +2017,7 @@ export default function App() {
           showAlert(
             'Reprint Sent',
             res?.message || `Instant reprint successfully dispatched as Order ${res?.orderId}`,
-            'info',
-            res?.ticketPayload
-              ? {
-                  ticketPreview: res.ticketPayload,
-                  ticketFileName: res.ticketFileName || `${res.orderId}.txt`,
-                }
-              : undefined
+            'success'
           );
         })
         .catch((err: Error) => {
@@ -2104,11 +2078,7 @@ export default function App() {
     showAlert(
       'Reprint Sent',
       `Instant reprint successfully dispatched as Order ${newOrderId}`,
-      'info',
-      {
-        ticketPreview: ticketPayload,
-        ticketFileName: `${newOrderId}.txt`,
-      }
+      'success'
     );
   };
 
