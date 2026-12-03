@@ -62,6 +62,8 @@ import { BorderAdjustModal } from './components/BorderAdjustModal';
 import { HelpModal } from './components/HelpModal';
 import { InteractiveBanana } from './components/InteractiveBanana';
 import { BananaBroadsideModal } from './components/BananaBroadsideModal';
+import { FeedJaromeModal } from './components/FeedJaromeModal';
+import { isFeedJaromeTrigger } from './lib/feedJaromeRules';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
@@ -261,6 +263,7 @@ export default function App() {
   const [viewerOrder, setViewerOrder] = useState<CabinOrderInfo | null>(null);
   const [borderQueue, setBorderQueue] = useState<BorderQueueState | null>(null);
   const [bananaGameOpen, setBananaGameOpen] = useState(false);
+  const [feedJaromeOpen, setFeedJaromeOpen] = useState(false);
 
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -667,6 +670,13 @@ export default function App() {
       if (query.toLowerCase() === 'banana') {
         searchInputRef.current?.blur();
         setBananaGameOpen(true);
+        return;
+      }
+
+      // Hidden arcade trigger: searching "jarome daniels" skips file search and opens Feed Jarome
+      if (isFeedJaromeTrigger(query)) {
+        searchInputRef.current?.blur();
+        setFeedJaromeOpen(true);
         return;
       }
 
@@ -2152,6 +2162,7 @@ export default function App() {
     const hasBlockingModal =
       !!prompt ||
       bananaGameOpen ||
+      feedJaromeOpen ||
       !!borderQueue ||
       !!viewerOrder ||
       importModalOpen ||
@@ -2165,8 +2176,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (prompt) {
           setPrompt(null);
-        } else if (bananaGameOpen) {
-          // Handled inside BananaBroadsideModal (1st Esc pauses, 2nd Esc exits)
+        } else if (bananaGameOpen || feedJaromeOpen) {
+          // Handled inside active mini-game modal (pause / resume / close)
           return;
         } else if (borderQueue) {
           setBorderQueue(null);
@@ -2230,6 +2241,7 @@ export default function App() {
   }, [
     prompt,
     bananaGameOpen,
+    feedJaromeOpen,
     borderQueue,
     viewerOrder,
     importModalOpen,
@@ -3428,11 +3440,16 @@ export default function App() {
           </div>
         </footer>
 
-        {/* Full-Window Blurred Overlay Mini-Game */}
+        {/* Full-Window Blurred Overlay Mini-Games */}
         <BananaBroadsideModal
           open={bananaGameOpen}
           palette={palette}
           onClose={() => setBananaGameOpen(false)}
+        />
+        <FeedJaromeModal
+          open={feedJaromeOpen}
+          palette={palette}
+          onClose={() => setFeedJaromeOpen(false)}
         />
       </div>
 
