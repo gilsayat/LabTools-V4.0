@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
@@ -441,36 +442,201 @@ namespace LabTools
             catch { }
         }
 
+        public static bool IsPathUnderFolder(string? fullPath, string? folderRoot)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath) || string.IsNullOrWhiteSpace(folderRoot)) return false;
+            string cleanPath = fullPath.Trim().Replace('/', '\\');
+            string cleanRoot = folderRoot.Trim().Replace('/', '\\').TrimEnd('\\');
+            if (cleanRoot.Length == 0) return false;
+            if (cleanPath.Equals(cleanRoot, StringComparison.OrdinalIgnoreCase)) return true;
+            return cleanPath.StartsWith(cleanRoot + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static int GetPhotoSourcePriority(string? fullPath, string? printedFolder, string? downloadsFolder)
+        {
+            if (IsPathUnderFolder(fullPath, printedFolder)) return 0;
+            if (IsPathUnderFolder(fullPath, downloadsFolder)) return 1;
+            return 2;
+        }
+
+        public static List<string> DeduplicatePathsByFileName(
+            IEnumerable<string> paths,
+            string? printedFolder,
+            string? downloadsFolder,
+            bool sortByFileName = true)
+        {
+            var winners = new Dictionary<string, (string Path, int Priority, int Order)>(StringComparer.OrdinalIgnoreCase);
+            int seq = 0;
+
+            foreach (string raw in paths)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string fn = Path.GetFileName(raw).Trim();
+                if (string.IsNullOrEmpty(fn)) continue;
+
+                int prio = GetPhotoSourcePriority(raw, printedFolder, downloadsFolder);
+                if (winners.TryGetValue(fn, out var existing))
+                {
+                    if (prio < existing.Priority)
+                    {
+                        winners[fn] = (raw, prio, existing.Order);
+                    }
+                }
+                else
+                {
+                    winners[fn] = (raw, prio, seq++);
+                }
+            }
+
+            return sortByFileName
+                ? winners.Values
+                    .OrderBy(v => Path.GetFileName(v.Path), StringComparer.OrdinalIgnoreCase)
+                    .Select(v => v.Path)
+                    .ToList()
+                : winners.Values
+                    .OrderBy(v => v.Order)
+                    .Select(v => v.Path)
+                    .ToList();
+        }
+
+        public static void CopyFileSharedBuffered(string sourcePath, string destPath, int bufferSize = 65536)
+        {
+            string? destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrWhiteSpace(destDir)) Directory.CreateDirectory(destDir);
+
+            const int maxAttempts = 4;
+            for (int attempt = 1; ; attempt++)
+            {
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+                try
+                {
+                    using var src = new FileStream(
+                        sourcePath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete,
+                        bufferSize,
+                        FileOptions.SequentialScan);
+                    using var dst = new FileStream(
+                        destPath,
+                        FileMode.Create,
+                        FileAccess.Write,
+                        FileShare.None,
+                        bufferSize,
+                        FileOptions.SequentialScan);
+
+                    int read;
+                    while ((read = src.Read(buffer, 0, bufferSize)) > 0)
+                    {
+                        dst.Write(buffer, 0, read);
+                    }
+                    return;
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    Thread.Sleep(120 * attempt);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            }
+        }
+
+        private static bool ShouldSkipEnumeratedDirectory(string dirPath)
+        {
+            try
+            {
+                string name = Path.GetFileName(dirPath);
+                if (string.IsNullOrEmpty(name)) return false;
+                if (name.StartsWith("$", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                FileAttributes attrs = File.GetAttributes(dirPath);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+            }
+            catch { }
+            return false;
+        }
+
         public static IEnumerable<string> FastEnumerateImageFiles(string root, CancellationToken token)
         {
+            if (string.IsNullOrWhiteSpace(root)) yield break;
             var pending = new Stack<string>();
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             pending.Push(root);
+            visited.Add(root);
+
             while (pending.Count > 0)
             {
                 if (token.IsCancellationRequested) yield break;
                 string current = pending.Pop();
 
-                IEnumerable<string>? files = null;
-                try { files = Directory.EnumerateFiles(current); } catch { }
+                IEnumerator<string>? fileEnum = null;
+                try { fileEnum = Directory.EnumerateFiles(current).GetEnumerator(); } catch { }
 
-                if (files != null)
+                if (fileEnum != null)
                 {
-                    foreach (string file in files)
+                    try
                     {
-                        if (token.IsCancellationRequested) yield break;
-                        string fileName = Path.GetFileName(file);
-                        if (fileName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                        string ext = Path.GetExtension(file);
-                        if (ImageExtensions.Contains(ext) || ExactPhotoRegex.IsMatch(fileName))
-                            yield return file;
+                        while (true)
+                        {
+                            if (token.IsCancellationRequested) yield break;
+                            string file;
+                            try
+                            {
+                                if (!fileEnum.MoveNext()) break;
+                                file = fileEnum.Current;
+                            }
+                            catch
+                            {
+                                break;
+                            }
+
+                            string fileName = Path.GetFileName(file);
+                            if (fileName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                            string ext = Path.GetExtension(file);
+                            if (ImageExtensions.Contains(ext) || ExactPhotoRegex.IsMatch(fileName))
+                                yield return file;
+                        }
+                    }
+                    finally
+                    {
+                        try { fileEnum.Dispose(); } catch { }
                     }
                 }
 
-                IEnumerable<string>? dirs = null;
-                try { dirs = Directory.EnumerateDirectories(current); } catch { }
-                if (dirs != null)
+                IEnumerator<string>? dirEnum = null;
+                try { dirEnum = Directory.EnumerateDirectories(current).GetEnumerator(); } catch { }
+
+                if (dirEnum != null)
                 {
-                    foreach (string dir in dirs) pending.Push(dir);
+                    try
+                    {
+                        while (true)
+                        {
+                            if (token.IsCancellationRequested) yield break;
+                            string dir;
+                            try
+                            {
+                                if (!dirEnum.MoveNext()) break;
+                                dir = dirEnum.Current;
+                            }
+                            catch
+                            {
+                                break;
+                            }
+
+                            if (ShouldSkipEnumeratedDirectory(dir)) continue;
+                            if (visited.Add(dir)) pending.Push(dir);
+                        }
+                    }
+                    finally
+                    {
+                        try { dirEnum.Dispose(); } catch { }
+                    }
                 }
             }
         }
@@ -562,6 +728,7 @@ namespace LabTools
                 name.Equals("Prints", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("Printshop", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("Done", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Duplicates", StringComparison.OrdinalIgnoreCase) ||
                 name.StartsWith("$", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
@@ -576,6 +743,161 @@ namespace LabTools
                 }
             }
             return false;
+        }
+
+        public static HashSet<string> ExtractOrderPhotoFileNames(string fullText)
+        {
+            var photoNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(fullText)) return photoNames;
+
+            string[] lines = fullText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var line in lines)
+            {
+                int fpIdx = line.IndexOf("FilePath", StringComparison.OrdinalIgnoreCase);
+                if (fpIdx >= 0)
+                {
+                    int eqIdx = line.IndexOf('=', fpIdx);
+                    if (eqIdx >= 0)
+                    {
+                        string rawPath = line.Substring(eqIdx + 1).Trim().Trim('"', '\'');
+                        string fName = Path.GetFileName(rawPath);
+                        if (!string.IsNullOrEmpty(fName) && fName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
+                            photoNames.Add(fName);
+                    }
+                }
+            }
+
+            if (photoNames.Count == 0)
+            {
+                foreach (Match m in PhotoRegex.Matches(fullText))
+                {
+                    string fName = Path.GetFileName(m.Groups[1].Value.Trim());
+                    if (!string.IsNullOrEmpty(fName) && fName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
+                        photoNames.Add(fName);
+                }
+            }
+
+            return photoNames;
+        }
+
+        public static List<string> IsolateDuplicateOrderFiles(
+            string ordersDir,
+            string currentOrderId,
+            string? currentOrderSourcePath,
+            HashSet<string> targetPhotos,
+            DateTime? cruiseCutoff,
+            CancellationToken token)
+        {
+            var isolatedPaths = new List<string>();
+            if (targetPhotos.Count == 0 || string.IsNullOrWhiteSpace(ordersDir) || !Directory.Exists(ordersDir))
+                return isolatedPaths;
+
+            string duplicatesDir = Path.Combine(ordersDir, "Duplicates");
+            var pendingDirs = new Stack<DirectoryInfo>();
+            var visitedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            pendingDirs.Push(new DirectoryInfo(ordersDir));
+            visitedDirs.Add(ordersDir);
+
+            while (pendingDirs.Count > 0)
+            {
+                if (token.IsCancellationRequested) break;
+                DirectoryInfo currDir = pendingDirs.Pop();
+
+                IEnumerator<string>? txtEnum = null;
+                try { txtEnum = Directory.EnumerateFiles(currDir.FullName, "*.txt", SearchOption.TopDirectoryOnly).GetEnumerator(); } catch { }
+
+                if (txtEnum != null)
+                {
+                    try
+                    {
+                        while (true)
+                        {
+                            if (token.IsCancellationRequested) break;
+                            string txtPath;
+                            try
+                            {
+                                if (!txtEnum.MoveNext()) break;
+                                txtPath = txtEnum.Current;
+                            }
+                            catch { break; }
+
+                            if (!string.IsNullOrWhiteSpace(currentOrderSourcePath) &&
+                                txtPath.Equals(currentOrderSourcePath, StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            string candidateOrderId = Path.GetFileNameWithoutExtension(txtPath).Trim();
+                            if (string.IsNullOrEmpty(candidateOrderId) ||
+                                candidateOrderId.Equals(currentOrderId, StringComparison.OrdinalIgnoreCase) ||
+                                !OrderSearchRegex.IsMatch(candidateOrderId))
+                            {
+                                continue;
+                            }
+
+                            if (!IsOrderFileWithinCruiseWindow(txtPath, cruiseCutoff)) continue;
+
+                            string content = Program.SafeReadAllText(txtPath);
+                            if (string.IsNullOrWhiteSpace(content)) continue;
+
+                            var otherPhotos = ExtractOrderPhotoFileNames(content);
+                            if (otherPhotos.Count == targetPhotos.Count && otherPhotos.SetEquals(targetPhotos))
+                            {
+                                try
+                                {
+                                    Directory.CreateDirectory(duplicatesDir);
+                                    string destName = Path.GetFileName(txtPath);
+                                    string destPath = Path.Combine(duplicatesDir, destName);
+                                    if (File.Exists(destPath))
+                                    {
+                                        string stem = Path.GetFileNameWithoutExtension(destName);
+                                        string ext = Path.GetExtension(destName);
+                                        destPath = Path.Combine(duplicatesDir, $"{stem}_{DateTime.Now:HHmmssfff}{ext}");
+                                    }
+                                    File.Move(txtPath, destPath);
+                                    isolatedPaths.Add(txtPath);
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        try { txtEnum.Dispose(); } catch { }
+                    }
+                }
+
+                IEnumerator<DirectoryInfo>? subEnum = null;
+                try { subEnum = currDir.EnumerateDirectories().GetEnumerator(); } catch { }
+
+                if (subEnum != null)
+                {
+                    try
+                    {
+                        while (true)
+                        {
+                            if (token.IsCancellationRequested) break;
+                            DirectoryInfo sd;
+                            try
+                            {
+                                if (!subEnum.MoveNext()) break;
+                                sd = subEnum.Current;
+                            }
+                            catch { break; }
+
+                            if ((sd.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            if (ShouldSkipSubfolderDuringOrderScan(sd, cruiseCutoff)) continue;
+                            if (visitedDirs.Add(sd.FullName)) pendingDirs.Push(sd);
+                        }
+                    }
+                    finally
+                    {
+                        try { subEnum.Dispose(); } catch { }
+                    }
+                }
+            }
+
+            return isolatedPaths;
         }
 
         public static CabinOrderInfo ParseOrderFileContent(string filePath, string orderId, string cabin, string fullText, string printedDir)
@@ -627,13 +949,18 @@ namespace LabTools
                 }
             }
 
+            var candidatePaths = new List<string>(rawFiles.Count);
             foreach (string item in rawFiles)
             {
                 if (Path.IsPathRooted(item))
-                    info.FilePaths.Add(item);
+                    candidatePaths.Add(item);
                 else
-                    info.FilePaths.Add(Path.Combine(printedDir, Path.GetFileName(item)));
+                    candidatePaths.Add(Path.Combine(printedDir, Path.GetFileName(item)));
             }
+
+            info.FilePaths.AddRange(
+                DeduplicatePathsByFileName(candidatePaths, printedDir, null, sortByFileName: false)
+            );
 
             return info;
         }
@@ -721,8 +1048,23 @@ namespace LabTools
             }
         }
 
+        private static int ReadFullBlock(FileStream fs, byte[] buffer, int count)
+        {
+            int totalRead = 0;
+            while (totalRead < count)
+            {
+                int read = fs.Read(buffer, totalRead, count - totalRead);
+                if (read == 0) break;
+                totalRead += read;
+            }
+            return totalRead;
+        }
+
         public static bool AreFilesIdentical(string file1, string file2)
         {
+            const int BufferSize = 65536; // 64KB chunk reads for fast 3-4MB USB/SMB validation
+            byte[]? b1 = null;
+            byte[]? b2 = null;
             try
             {
                 var fi1 = new FileInfo(file1);
@@ -730,20 +1072,26 @@ namespace LabTools
                 if (!fi1.Exists || !fi2.Exists || fi1.Length != fi2.Length) return false;
                 if (Math.Abs((fi1.LastWriteTimeUtc - fi2.LastWriteTimeUtc).TotalSeconds) <= 2.0) return true;
 
-                using var fs1 = new FileStream(file1, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536);
-                using var fs2 = new FileStream(file2, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536);
-                byte[] b1 = new byte[64 * 1024];
-                byte[] b2 = new byte[64 * 1024];
+                b1 = ArrayPool<byte>.Shared.Rent(BufferSize);
+                b2 = ArrayPool<byte>.Shared.Rent(BufferSize);
+
+                using var fs1 = new FileStream(file1, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.SequentialScan);
+                using var fs2 = new FileStream(file2, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.SequentialScan);
                 while (true)
                 {
-                    int r1 = fs1.Read(b1, 0, b1.Length);
-                    int r2 = fs2.Read(b2, 0, b2.Length);
+                    int r1 = ReadFullBlock(fs1, b1, BufferSize);
+                    int r2 = ReadFullBlock(fs2, b2, BufferSize);
                     if (r1 != r2) return false;
                     if (r1 == 0) return true;
                     if (!b1.AsSpan(0, r1).SequenceEqual(b2.AsSpan(0, r2))) return false;
                 }
             }
             catch { return false; }
+            finally
+            {
+                if (b1 != null) ArrayPool<byte>.Shared.Return(b1);
+                if (b2 != null) ArrayPool<byte>.Shared.Return(b2);
+            }
         }
 
         public static string ReadImportFileText(string path)

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { CabinOrderInfo, ThemePalette } from '../types';
 import { getFileNameFromPath } from '../lib/sampleData';
@@ -12,12 +12,24 @@ interface OrderPhotoViewerModalProps {
   onAlert: (title: string, message: string, variant?: 'info' | 'warning' | 'error') => void;
 }
 
-function buildInitialCheckedMap(order: CabinOrderInfo | null): Record<string, boolean> {
+function deduplicateOrderPaths(paths: string[] | undefined): string[] {
+  if (!paths || paths.length === 0) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const p of paths) {
+    if (!p) continue;
+    const key = getFileNameFromPath(p).trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(p);
+  }
+  return result;
+}
+
+function buildInitialCheckedMap(paths: string[]): Record<string, boolean> {
   const nextMap: Record<string, boolean> = {};
-  if (order) {
-    for (const p of order.FilePaths) {
-      nextMap[p] = true;
-    }
+  for (const p of paths) {
+    nextMap[p] = true;
   }
   return nextMap;
 }
@@ -30,24 +42,29 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
   onImportSelected,
   onAlert,
 }) => {
-  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>(() =>
-    buildInitialCheckedMap(order)
+  const uniqueFilePaths = useMemo(
+    () => deduplicateOrderPaths(order?.FilePaths),
+    [order]
   );
-  const [activePath, setActivePath] = useState<string>(() => order?.FilePaths[0] || '');
+
+  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>(() =>
+    buildInitialCheckedMap(uniqueFilePaths)
+  );
+  const [activePath, setActivePath] = useState<string>(() => uniqueFilePaths[0] || '');
   const [previewErrorUrl, setPreviewErrorUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!order) return;
-    setCheckedMap(buildInitialCheckedMap(order));
-    setActivePath(order.FilePaths[0] || '');
+    setCheckedMap(buildInitialCheckedMap(uniqueFilePaths));
+    setActivePath(uniqueFilePaths[0] || '');
     setPreviewErrorUrl(null);
-  }, [order]);
+  }, [order, uniqueFilePaths]);
 
   // Silently preload sibling photos of this order into browser/WebView2 memory cache for instant switching
   useEffect(() => {
-    if (!order || order.FilePaths.length <= 1) return;
+    if (!order || uniqueFilePaths.length <= 1) return;
     const preloaded: HTMLImageElement[] = [];
-    for (const filePath of order.FilePaths) {
+    for (const filePath of uniqueFilePaths) {
       const url = resolvePreviewUrl(filePath, order.Cabin);
       if (!url) continue;
       const img = new Image();
@@ -60,22 +77,22 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
         img.src = '';
       }
     };
-  }, [order, resolvePreviewUrl]);
+  }, [order, uniqueFilePaths, resolvePreviewUrl]);
 
   if (!order) return null;
 
   // Synchronous guard: never allow a path from a prior order to render even for a single frame
   const safeActivePath =
-    activePath && order.FilePaths.includes(activePath)
+    activePath && uniqueFilePaths.includes(activePath)
       ? activePath
-      : order.FilePaths[0] || '';
+      : uniqueFilePaths[0] || '';
 
   const activePreviewUrl = safeActivePath
     ? resolvePreviewUrl(safeActivePath, order.Cabin)
     : undefined;
   const hasPreviewError = !!activePreviewUrl && previewErrorUrl === activePreviewUrl;
 
-  const selectedPaths = order.FilePaths.filter((p) => checkedMap[p]);
+  const selectedPaths = uniqueFilePaths.filter((p) => checkedMap[p]);
 
   const handleImport = () => {
     if (selectedPaths.length === 0) {
@@ -118,7 +135,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
         <div className="p-4 space-y-3">
           <div className="text-[12.5px] font-bold">
             Order {order.OrderId} &nbsp;•&nbsp; Cabin: {order.Cabin} &nbsp;•&nbsp; Size:{' '}
-            {order.PrintSize || 'N/A'} &nbsp;•&nbsp; Total Photos: {order.FilePaths.length}
+            {order.PrintSize || 'N/A'} &nbsp;•&nbsp; Total Photos: {uniqueFilePaths.length}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-[1fr_270px] gap-4">
@@ -131,7 +148,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                   borderColor: palette.cardBorderColor,
                 }}
               >
-                {order.FilePaths.map((p) => {
+                {uniqueFilePaths.map((p) => {
                   const fileName = getFileNameFromPath(p);
                   const isActive = safeActivePath === p;
                   return (
@@ -171,7 +188,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                   type="button"
                   onClick={() => {
                     const all: Record<string, boolean> = {};
-                    order.FilePaths.forEach((p) => (all[p] = true));
+                    uniqueFilePaths.forEach((p) => (all[p] = true));
                     setCheckedMap(all);
                   }}
                   className="px-3 h-[30px] rounded border text-[12px] font-semibold cursor-pointer"
@@ -187,7 +204,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                   type="button"
                   onClick={() => {
                     const none: Record<string, boolean> = {};
-                    order.FilePaths.forEach((p) => (none[p] = false));
+                    uniqueFilePaths.forEach((p) => (none[p] = false));
                     setCheckedMap(none);
                   }}
                   className="px-3 h-[30px] rounded border text-[12px] font-semibold cursor-pointer"
@@ -203,7 +220,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                   className="text-[12px] font-bold ml-1"
                   style={{ color: palette.statusGreen }}
                 >
-                  {selectedPaths.length} of {order.FilePaths.length} selected
+                  {selectedPaths.length} of {uniqueFilePaths.length} selected
                 </span>
               </div>
             </div>

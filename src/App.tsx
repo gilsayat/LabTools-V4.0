@@ -96,6 +96,101 @@ function toNativePhotoUrl(fullPath: string, cabinHint?: string): string {
   return cleanCabin ? `${base}&cabin=${encodeURIComponent(cleanCabin)}` : base;
 }
 
+function isPathUnderFolder(fullPath: string, folderRoot?: string): boolean {
+  const cleanPath = (fullPath || '').trim().replace(/\//g, '\\').toLowerCase();
+  const cleanRoot = (folderRoot || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  if (!cleanPath || !cleanRoot) return false;
+  return cleanPath === cleanRoot || cleanPath.startsWith(`${cleanRoot}\\`);
+}
+
+function getPhotoSourcePriority(
+  fullPath: string,
+  printedFolder?: string,
+  downloadsFolder?: string
+): number {
+  if (isPathUnderFolder(fullPath, printedFolder)) return 0;
+  if (isPathUnderFolder(fullPath, downloadsFolder)) return 1;
+  return 2;
+}
+
+function deduplicateFileItemsByFileName(
+  items: FileItem[],
+  printedFolder?: string,
+  downloadsFolder?: string,
+  sortByFileName = true
+): FileItem[] {
+  const winners = new Map<string, { item: FileItem; priority: number; order: number }>();
+  let seq = 0;
+
+  for (const item of items) {
+    const key = (item.FileName || getFileNameFromPath(item.FullPath)).trim().toLowerCase();
+    if (!key) continue;
+    const priority = getPhotoSourcePriority(item.FullPath, printedFolder, downloadsFolder);
+    const existing = winners.get(key);
+    if (!existing) {
+      winners.set(key, { item, priority, order: seq++ });
+    } else if (priority < existing.priority) {
+      winners.set(key, { item, priority, order: existing.order });
+    }
+  }
+
+  const list = Array.from(winners.values());
+  if (sortByFileName) {
+    list.sort((a, b) => a.item.FileName.localeCompare(b.item.FileName, undefined, { sensitivity: 'base' }));
+  } else {
+    list.sort((a, b) => a.order - b.order);
+  }
+  return list.map((x) => x.item);
+}
+
+function mergeFileItemsByFileName(
+  existing: FileItem[],
+  incoming: FileItem[],
+  printedFolder?: string,
+  downloadsFolder?: string
+): { merged: FileItem[]; addedCount: number } {
+  const merged = [...existing];
+  const indexByName = new Map<string, number>();
+
+  for (let i = 0; i < merged.length; i++) {
+    const key = (merged[i].FileName || getFileNameFromPath(merged[i].FullPath)).trim().toLowerCase();
+    if (key && !indexByName.has(key)) {
+      indexByName.set(key, i);
+    }
+  }
+
+  const uniqueIncoming = deduplicateFileItemsByFileName(
+    incoming,
+    printedFolder,
+    downloadsFolder,
+    false
+  );
+
+  let addedCount = 0;
+  for (const item of uniqueIncoming) {
+    const key = (item.FileName || getFileNameFromPath(item.FullPath)).trim().toLowerCase();
+    if (!key) continue;
+    const existingIdx = indexByName.get(key);
+    if (existingIdx === undefined) {
+      indexByName.set(key, merged.length);
+      merged.push(item);
+      addedCount++;
+    } else {
+      const existingPrio = getPhotoSourcePriority(
+        merged[existingIdx].FullPath,
+        printedFolder,
+        downloadsFolder
+      );
+      const incomingPrio = getPhotoSourcePriority(item.FullPath, printedFolder, downloadsFolder);
+      if (incomingPrio < existingPrio) {
+        merged[existingIdx] = { ...item, Checked: merged[existingIdx].Checked };
+      }
+    }
+  }
+
+  return { merged, addedCount };
+}
+
 interface NativeInitResponse {
   config: AppConfig;
   nextCanvasNumber: number;
@@ -281,8 +376,18 @@ export default function App() {
   const searchTimerRef = useRef<number | null>(null);
   const searchRequestIdRef = useRef<number>(0);
   const borderApplyBusyRef = useRef<boolean>(false);
+  const printDispatchBusyRef = useRef<boolean>(false);
+  const copyTransferBusyRef = useRef<boolean>(false);
+  const canvasPostBusyRef = useRef<boolean>(false);
   const copyRafRef = useRef<number | null>(null);
   const progressHideTimerRef = useRef<number | null>(null);
+  const orderFlashTimerRef = useRef<number | null>(null);
+  const foldersRef = useRef({
+    printed: config.PrintedFolder,
+    downloads: config.DownloadsFolder,
+  });
+  foldersRef.current.printed = config.PrintedFolder;
+  foldersRef.current.downloads = config.DownloadsFolder;
   const skipNextNativeSaveRef = useRef<boolean>(true);
   const nativeInitDoneRef = useRef<boolean>(false);
 
@@ -376,7 +481,11 @@ export default function App() {
       } else if (eventName === 'downloadOrder' && typeof obj.folderName === 'string') {
         setLastOrderText(`Order Received: Cabin ${obj.folderName}`);
         setIsFlashingOrder(true);
-        window.setTimeout(() => setIsFlashingOrder(false), 6000);
+        if (orderFlashTimerRef.current) window.clearTimeout(orderFlashTimerRef.current);
+        orderFlashTimerRef.current = window.setTimeout(() => {
+          setIsFlashingOrder(false);
+          orderFlashTimerRef.current = null;
+        }, 6000);
       } else if (eventName === 'hubCanvasUpdated' && Array.isArray(obj.items)) {
         setHubCanvasOrders(obj.items as HubCanvasItem[]);
       } else if (
@@ -395,9 +504,12 @@ export default function App() {
         const dropped = obj.items as FileItem[];
         if (dropped.length === 0) return;
         setFiles((prev) => {
-          const existing = new Set(prev.map((x) => x.FullPath.toLowerCase()));
-          const additions = dropped.filter((n) => !existing.has(n.FullPath.toLowerCase()));
-          const merged = [...prev, ...additions];
+          const { merged, addedCount } = mergeFileItemsByFileName(
+            prev,
+            dropped,
+            foldersRef.current.printed,
+            foldersRef.current.downloads
+          );
           if (merged.length > 0) {
             const last = merged[merged.length - 1];
             setSelectedFileId(last.id);
@@ -405,7 +517,7 @@ export default function App() {
             setPreviewLabel(last.FileName);
           }
           setStatusMessage(
-            `Added ${additions.length} image(s) from Windows Explorer. Selected for print.`
+            `Added ${addedCount} image(s) from Windows Explorer. Selected for print.`
           );
           return merged;
         });
@@ -425,6 +537,7 @@ export default function App() {
       if (copyRafRef.current) window.cancelAnimationFrame(copyRafRef.current);
       if (progressHideTimerRef.current) window.clearTimeout(progressHideTimerRef.current);
       if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+      if (orderFlashTimerRef.current) window.clearTimeout(orderFlashTimerRef.current);
     };
   }, []);
 
@@ -624,7 +737,11 @@ export default function App() {
   const triggerOrderMonitorFlash = useCallback((folderName: string) => {
     setLastOrderText(`Order Received: Cabin ${folderName}`);
     setIsFlashingOrder(true);
-    window.setTimeout(() => setIsFlashingOrder(false), 6000);
+    if (orderFlashTimerRef.current) window.clearTimeout(orderFlashTimerRef.current);
+    orderFlashTimerRef.current = window.setTimeout(() => {
+      setIsFlashingOrder(false);
+      orderFlashTimerRef.current = null;
+    }, 6000);
   }, []);
 
   // Shared pre-task reset so prior search photos, cabin, seller, or cabin orders never bleed into a new task
@@ -739,10 +856,16 @@ export default function App() {
         invokeNative<NativeSearchResponse>('search', { query }, 30000)
           .then((res) => {
             if (requestId !== searchRequestIdRef.current || res?.cancelled) return;
-            const matched = (res?.files ?? []).map((f) => ({
+            const rawMatched = (res?.files ?? []).map((f) => ({
               ...f,
               PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
             }));
+            const matched = deduplicateFileItemsByFileName(
+              rawMatched,
+              foldersRef.current.printed,
+              foldersRef.current.downloads,
+              true
+            );
             setFiles(matched);
             if (res?.cabin) setCabinNumber(res.cabin.replace(/\D+/g, '') || res.cabin);
             else if (options?.preserveCabin)
@@ -873,7 +996,12 @@ export default function App() {
         matchedItems = collected.map(toFileItem);
       }
 
-      matchedItems.sort((a, b) => a.FileName.localeCompare(b.FileName));
+      matchedItems = deduplicateFileItemsByFileName(
+        matchedItems,
+        config.PrintedFolder,
+        config.DownloadsFolder,
+        true
+      );
       setFiles(matchedItems);
       if (foundCabin) {
         setCabinNumber(foundCabin);
@@ -981,11 +1109,12 @@ export default function App() {
           setProgress({ visible: false, percent: 0 });
         }, 240);
         setFiles((prev) => {
-          const existingNames = new Set(prev.map((x) => x.FileName.toLowerCase()));
-          const filtered = newItems.filter(
-            (n) => !existingNames.has(n.FileName.toLowerCase())
+          const { merged, addedCount } = mergeFileItemsByFileName(
+            prev,
+            newItems,
+            config.PrintedFolder,
+            config.DownloadsFolder
           );
-          const merged = [...prev, ...filtered];
           if (merged.length > 0) {
             const last = merged[merged.length - 1];
             setSelectedFileId(last.id);
@@ -993,7 +1122,7 @@ export default function App() {
             setPreviewLabel(last.FileName);
           }
           setStatusMessage(
-            `Added ${filtered.length} image(s) from local source. Selected for print.`
+            `Added ${addedCount} image(s) from local source. Selected for print.`
           );
           return merged;
         });
@@ -1025,10 +1154,15 @@ export default function App() {
     if (isNativeDesktop) {
       invokeNative<FileItem[]>('importList', { rawText })
         .then((resolved) => {
-          const items = (resolved ?? []).map((f) => ({
-            ...f,
-            PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
-          }));
+          const items = deduplicateFileItemsByFileName(
+            (resolved ?? []).map((f) => ({
+              ...f,
+              PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
+            })),
+            config.PrintedFolder,
+            config.DownloadsFolder,
+            true
+          );
           setFiles(items);
           if (items.length > 0) {
             setSelectedFileId(items[0].id);
@@ -1051,7 +1185,7 @@ export default function App() {
     }
 
     const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    const targetNames = new Set<string>();
+    const targetNamesByLower = new Map<string, string>();
     for (const line of lines) {
       const parts = line.split(/[\t,]+/);
       for (const part of parts) {
@@ -1060,31 +1194,50 @@ export default function App() {
         const lower = clean.toLowerCase();
         if (lower === 'file name' || lower === 'filename' || lower === 'filepath') continue;
         if (lower.includes('copyright release')) continue;
-        targetNames.add(getFileNameFromPath(clean));
+        const fn = getFileNameFromPath(clean);
+        const key = fn.toLowerCase();
+        if (key && !targetNamesByLower.has(key)) {
+          targetNamesByLower.set(key, fn);
+        }
       }
     }
 
-    const resolved: FileItem[] = [];
-    for (const target of targetNames) {
-      const catalogHit = photoCatalog.find(
+    const resolvedRaw: FileItem[] = [];
+    const seenBases = new Set<string>();
+    for (const target of targetNamesByLower.values()) {
+      const targetBase = target.replace(/\.[^.]+$/, '').toLowerCase();
+      if (targetBase && seenBases.has(targetBase)) continue;
+      const catalogHits = photoCatalog.filter(
         (p) =>
           p.fileName.toLowerCase() === target.toLowerCase() ||
-          p.fileName.replace(/\.[^.]+$/, '').toLowerCase() ===
-            target.replace(/\.[^.]+$/, '').toLowerCase()
+          p.fileName.replace(/\.[^.]+$/, '').toLowerCase() === targetBase
       );
-      if (catalogHit) {
-        resolved.push(toFileItem(catalogHit));
+      if (catalogHits.length > 0) {
+        catalogHits.sort(
+          (a, b) =>
+            getPhotoSourcePriority(a.fullPath, config.PrintedFolder, config.DownloadsFolder) -
+            getPhotoSourcePriority(b.fullPath, config.PrintedFolder, config.DownloadsFolder)
+        );
+        const best = catalogHits[0];
+        resolvedRaw.push(toFileItem(best));
+        seenBases.add(best.fileName.replace(/\.[^.]+$/, '').toLowerCase());
       } else {
-        resolved.push({
+        resolvedRaw.push({
           id: `imp_${target}_${Math.random().toString(36).slice(2, 6)}`,
           FileName: target,
           FullPath: `${config.PrintedFolder}\\${target}`,
           Checked: true,
         });
+        if (targetBase) seenBases.add(targetBase);
       }
     }
 
-    resolved.sort((a, b) => a.FileName.localeCompare(b.FileName));
+    const resolved = deduplicateFileItemsByFileName(
+      resolvedRaw,
+      config.PrintedFolder,
+      config.DownloadsFolder,
+      true
+    );
     setFiles(resolved);
     if (resolved.length > 0) {
       setSelectedFileId(resolved[0].id);
@@ -1226,41 +1379,37 @@ export default function App() {
     order: CabinOrderInfo,
     selectedPaths: string[]
   ) => {
-    let addedCount = 0;
+    const incoming: FileItem[] = selectedPaths.map((path) => ({
+      id: `${path}_${Math.random().toString(36).slice(2, 7)}`,
+      FileName: getFileNameFromPath(path),
+      FullPath: path,
+      Checked: true,
+      Cabin: order.Cabin,
+      PreviewUrl: resolvePreviewUrlForPath(path, order.Cabin),
+    }));
+
     setFiles((prev) => {
-      const existing = new Set(prev.map((i) => i.FileName.toLowerCase()));
-      const additions: FileItem[] = [];
-      for (const path of selectedPaths) {
-        const fName = getFileNameFromPath(path);
-        if (!existing.has(fName.toLowerCase())) {
-          existing.add(fName.toLowerCase());
-          additions.push({
-            id: `${path}_${Math.random().toString(36).slice(2, 7)}`,
-            FileName: fName,
-            FullPath: path,
-            Checked: true,
-            Cabin: order.Cabin,
-            PreviewUrl: resolvePreviewUrlForPath(path, order.Cabin),
-          });
-          addedCount++;
-        }
-      }
-      const next = [...prev, ...additions];
-      if (next.length > 0) {
-        const last = next[next.length - 1];
+      const { merged, addedCount } = mergeFileItemsByFileName(
+        prev,
+        incoming,
+        config.PrintedFolder,
+        config.DownloadsFolder
+      );
+      if (merged.length > 0) {
+        const last = merged[merged.length - 1];
         setSelectedFileId(last.id);
         setPreviewUrl(last.PreviewUrl || null);
         setPreviewLabel(last.FileName);
       }
-      return next;
+      setStatusMessage(
+        `Imported ${addedCount} photo(s) from Order ${order.OrderId} for Cabin ${order.Cabin}.`
+      );
+      return merged;
     });
 
-    if (order.Cabin) setCabinNumber(order.Cabin);
+    if (order.Cabin) setCabinNumber(order.Cabin.replace(/\D+/g, '') || order.Cabin);
     setPrintQty(1);
     if (historyOpen) setHistoryOpen(false);
-    setStatusMessage(
-      `Imported ${addedCount} photo(s) from Order ${order.OrderId} for Cabin ${order.Cabin}.`
-    );
   };
 
   // ========================================================================
@@ -1293,6 +1442,8 @@ export default function App() {
       } = params;
 
       if (isNativeDesktop) {
+        if (printDispatchBusyRef.current) return;
+        printDispatchBusyRef.current = true;
         setStatusMessage(`Dispatching ${itemsToPrint.length} file(s) to ${selectedMachine}...`);
         invokeNative<NativePrintResponse>('print', {
           items: itemsToPrint.map((item) => ({
@@ -1341,6 +1492,9 @@ export default function App() {
           })
           .catch((err: Error) => {
             showAlert('Print Error', err.message, 'error');
+          })
+          .finally(() => {
+            printDispatchBusyRef.current = false;
           });
         return;
       }
@@ -1726,10 +1880,12 @@ export default function App() {
       return;
     }
     if (isNativeDesktop) {
+      if (copyTransferBusyRef.current) return;
       if (checkedFiles.length === 0) {
         showAlert('No Files Selected', 'Please check at least one file to copy.', 'warning');
         return;
       }
+      copyTransferBusyRef.current = true;
       invokeNative<{ statusMessage: string }>('copyToUsb', {
         items: checkedFiles.map((f) => ({ FileName: f.FileName, FullPath: f.FullPath })),
         cabin: cabinNumber,
@@ -1741,6 +1897,9 @@ export default function App() {
         .catch((err: Error) => {
           setProgress({ visible: false, percent: 0 });
           showAlert('USB Copy Error', err.message, 'error');
+        })
+        .finally(() => {
+          copyTransferBusyRef.current = false;
         });
       return;
     }
@@ -1751,10 +1910,12 @@ export default function App() {
 
   const handleCopyToDownloads = () => {
     if (isNativeDesktop) {
+      if (copyTransferBusyRef.current) return;
       if (checkedFiles.length === 0) {
         showAlert('No Files Selected', 'Please check at least one file to copy.', 'warning');
         return;
       }
+      copyTransferBusyRef.current = true;
       const cleanCabin = sanitizePathToken(cabinNumber);
       invokeNative<{ statusMessage: string }>('copyToDownloads', {
         items: checkedFiles.map((f) => ({ FileName: f.FileName, FullPath: f.FullPath })),
@@ -1767,6 +1928,9 @@ export default function App() {
         .catch((err: Error) => {
           setProgress({ visible: false, percent: 0 });
           showAlert('Downloads Copy Error', err.message, 'error');
+        })
+        .finally(() => {
+          copyTransferBusyRef.current = false;
         });
       return;
     }
@@ -1883,6 +2047,9 @@ export default function App() {
     const itemsSnapshot = [...checkedFiles];
 
     if (isNativeDesktop) {
+      if (canvasPostBusyRef.current) return;
+      canvasPostBusyRef.current = true;
+      setStatusMessage(`Posting ${itemsSnapshot.length} canvas order(s) to Printshop...`);
       invokeNative<NativeCanvasResponse>('postCanvas', {
         items: itemsSnapshot.map((f) => ({ FileName: f.FileName, FullPath: f.FullPath })),
         cabin: cleanCabin,
@@ -1910,6 +2077,9 @@ export default function App() {
         })
         .catch((err: Error) => {
           showAlert('Canvas Error', err.message, 'error');
+        })
+        .finally(() => {
+          canvasPostBusyRef.current = false;
         });
       return;
     }
@@ -1966,6 +2136,8 @@ export default function App() {
         }
 
         if (isNativeDesktop) {
+          if (canvasPostBusyRef.current) return;
+          canvasPostBusyRef.current = true;
           invokeNative<NativeCanvasResponse>('postHubCanvas', {
             fullPath: item.FullPath,
             fileName: item.FileName,
@@ -2005,6 +2177,9 @@ export default function App() {
             })
             .catch((err: Error) => {
               showAlert('HubApp Canvas Error', err.message, 'error');
+            })
+            .finally(() => {
+              canvasPostBusyRef.current = false;
             });
           return;
         }
@@ -2388,9 +2563,12 @@ export default function App() {
             PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
           }));
           setFiles((prev) => {
-            const existing = new Set(prev.map((x) => x.FullPath.toLowerCase()));
-            const additions = items.filter((n) => !existing.has(n.FullPath.toLowerCase()));
-            const merged = [...prev, ...additions];
+            const { merged, addedCount } = mergeFileItemsByFileName(
+              prev,
+              items,
+              config.PrintedFolder,
+              config.DownloadsFolder
+            );
             if (merged.length > 0) {
               const last = merged[merged.length - 1];
               setSelectedFileId(last.id);
@@ -2398,7 +2576,7 @@ export default function App() {
               setPreviewLabel(last.FileName);
             }
             setStatusMessage(
-              `Added ${additions.length} image(s) from local source. Selected for print.`
+              `Added ${addedCount} image(s) from local source. Selected for print.`
             );
             return merged;
           });

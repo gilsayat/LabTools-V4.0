@@ -102,29 +102,24 @@ const SHORTCUTS: { keys: string; action: string }[] = [
 
 const WHATS_NEW_V43: { label: string; detail: string }[] = [
   {
-    label: 'Custom Border Zone & Paper Size Designer',
+    label: 'Custom Border Zones & Paper Size',
     detail:
-      'Draw, drag, resize, and duplicate exact Rectangle or Circle/Oval photo cutouts over any border PNG with zero overlap, and assign the exact paper size (4x8, 5x7, 8x10, etc.) to print tickets.',
+      'Draw exact Rectangle or Circle/Oval photo cutouts over any border PNG and assign the print paper size directly.',
   },
   {
-    label: 'Instant History & Cabin Orders Preview',
+    label: 'Duplicate Photo & Order Protection',
     detail:
-      'Fixed the brief previous-photo flash when opening or switching photos in History and Cabin Orders, with background preloading for instant photo switching.',
+      'Removes duplicate photo filenames everywhere (Printed first) and auto-isolates duplicate order .txt files into a Duplicates folder on Order ID search.',
   },
   {
-    label: 'Reliable Search After Repeated Border Prints',
+    label: 'Faster, Smoother Photo & File I/O',
     detail:
-      'Flattened borders now save per photo as you apply them with race-free search handling so search stays fast and responsive across back-to-back border jobs.',
+      'Instant glitch-free History/Orders previews, non-blocking photo streaming, and faster 64 KB USB/network verification.',
   },
   {
-    label: 'Cleaner Print & Cabin Inputs',
+    label: 'Cleaner Inputs & Stability Fixes',
     detail:
-      'Removed redundant browser up/down arrows from the Qty box (centered count) and restricted all Cabin inputs (Print, USB/DL, Canvas) to numbers only.',
-  },
-  {
-    label: 'Break-Time Mini-Game Polish',
-    detail:
-      'Upgraded Feed Jarome with Mega Burp shockwaves, Soda HP refills, Cheat Day Fever shields, and full-window blurred overlay play.',
+      'Centered Qty box, numbers-only Cabin fields, reliable post-print search, and general bug and error fixes.',
   },
 ];
 

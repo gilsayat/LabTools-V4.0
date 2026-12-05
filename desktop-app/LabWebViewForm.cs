@@ -419,101 +419,117 @@ namespace LabTools
                 string path = uri.AbsolutePath;
 
                 // 1. Local disk photo stream for real lab photo previews & Border Adjust Studio
+                // Uses async WebView2 deferral + direct 64KB FileStream to avoid UI-thread stalls and 3-4MB LOH byte[] bloat.
                 if (path.Equals("/local-photo", StringComparison.OrdinalIgnoreCase))
                 {
                     string filePath = ExtractQueryParam(uri.Query, "path");
                     string cabinHint = ExtractQueryParam(uri.Query, "cabin");
 
-                    if (!string.IsNullOrWhiteSpace(filePath) &&
-                        File.Exists(filePath) &&
-                        LabEngine.ImageExtensions.Contains(Path.GetExtension(filePath)))
+                    if (string.IsNullOrWhiteSpace(filePath))
                     {
-                        CacheResolvedPhotoPath(filePath);
-                        byte[] imgBytes = ReadFileBytesShared(filePath);
-                        string mime = GetMimeType(filePath);
-                        var stream = new MemoryStream(imgBytes, writable: false);
                         e.Response = env.CreateWebResourceResponse(
-                            stream,
-                            200,
-                            "OK",
-                            $"Content-Type: {mime}\r\nCache-Control: private, max-age=300\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
+                            new MemoryStream(Array.Empty<byte>(), writable: false),
+                            404,
+                            "Not Found",
+                            "Content-Type: text/plain"
                         );
                         return;
                     }
 
-                    // Silent non-blocking fallback across Printed / Downloads subfolders when exact path is stale or flat
-                    if (!string.IsNullOrWhiteSpace(filePath))
+                    var deferral = e.GetDeferral();
+                    _ = Task.Run(() =>
                     {
-                        var deferral = e.GetDeferral();
-                        _ = Task.Run(() =>
+                        FileStream? fileStream = null;
+                        string mime = "application/octet-stream";
+                        try
                         {
-                            byte[]? imgBytes = null;
-                            string mime = "application/octet-stream";
+                            string? resolved = null;
+                            if (File.Exists(filePath) &&
+                                LabEngine.ImageExtensions.Contains(Path.GetExtension(filePath)))
+                            {
+                                resolved = filePath;
+                            }
+                            else
+                            {
+                                string candidate = ResolvePhotoPath(filePath, cabinHint);
+                                if (!string.IsNullOrWhiteSpace(candidate) &&
+                                    File.Exists(candidate) &&
+                                    LabEngine.ImageExtensions.Contains(Path.GetExtension(candidate)))
+                                {
+                                    resolved = candidate;
+                                }
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(resolved))
+                            {
+                                CacheResolvedPhotoPath(resolved);
+                                mime = GetMimeType(resolved);
+                                fileStream = new FileStream(
+                                    resolved,
+                                    FileMode.Open,
+                                    FileAccess.Read,
+                                    FileShare.ReadWrite | FileShare.Delete,
+                                    65536,
+                                    FileOptions.SequentialScan
+                                );
+                            }
+                        }
+                        catch
+                        {
+                            try { fileStream?.Dispose(); } catch { }
+                            fileStream = null;
+                        }
+
+                        void CompleteOnUi()
+                        {
+                            bool handedOff = false;
                             try
                             {
-                                string resolved = ResolvePhotoPath(filePath, cabinHint);
-                                if (!string.IsNullOrWhiteSpace(resolved) &&
-                                    File.Exists(resolved) &&
-                                    LabEngine.ImageExtensions.Contains(Path.GetExtension(resolved)))
+                                if (!_isDisposing && !IsDisposed && _webView.CoreWebView2 != null)
                                 {
-                                    imgBytes = ReadFileBytesShared(resolved);
-                                    mime = GetMimeType(resolved);
+                                    if (fileStream != null)
+                                    {
+                                        e.Response = env.CreateWebResourceResponse(
+                                            fileStream,
+                                            200,
+                                            "OK",
+                                            $"Content-Type: {mime}\r\nCache-Control: private, max-age=300\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
+                                        );
+                                        handedOff = true;
+                                    }
+                                    else
+                                    {
+                                        e.Response = env.CreateWebResourceResponse(
+                                            new MemoryStream(Array.Empty<byte>(), writable: false),
+                                            404,
+                                            "Not Found",
+                                            "Content-Type: text/plain"
+                                        );
+                                    }
                                 }
                             }
                             catch { }
-
-                            void CompleteOnUi()
+                            finally
                             {
-                                try
+                                if (!handedOff)
                                 {
-                                    if (!_isDisposing && !IsDisposed && _webView.CoreWebView2 != null)
-                                    {
-                                        if (imgBytes != null && imgBytes.Length > 0)
-                                        {
-                                            e.Response = env.CreateWebResourceResponse(
-                                                new MemoryStream(imgBytes, writable: false),
-                                                200,
-                                                "OK",
-                                                $"Content-Type: {mime}\r\nCache-Control: private, max-age=300\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
-                                            );
-                                        }
-                                        else
-                                        {
-                                            e.Response = env.CreateWebResourceResponse(
-                                                new MemoryStream(Array.Empty<byte>(), writable: false),
-                                                404,
-                                                "Not Found",
-                                                "Content-Type: text/plain"
-                                            );
-                                        }
-                                    }
+                                    try { fileStream?.Dispose(); } catch { }
                                 }
-                                catch { }
-                                finally
-                                {
-                                    try { deferral.Complete(); } catch { }
-                                }
-                            }
-
-                            try
-                            {
-                                if (InvokeRequired) BeginInvoke(new Action(CompleteOnUi));
-                                else CompleteOnUi();
-                            }
-                            catch
-                            {
                                 try { deferral.Complete(); } catch { }
                             }
-                        });
-                        return;
-                    }
+                        }
 
-                    e.Response = env.CreateWebResourceResponse(
-                        new MemoryStream(Array.Empty<byte>(), writable: false),
-                        404,
-                        "Not Found",
-                        "Content-Type: text/plain"
-                    );
+                        try
+                        {
+                            if (InvokeRequired) BeginInvoke(new Action(CompleteOnUi));
+                            else CompleteOnUi();
+                        }
+                        catch
+                        {
+                            try { fileStream?.Dispose(); } catch { }
+                            try { deferral.Complete(); } catch { }
+                        }
+                    });
                     return;
                 }
 
@@ -555,14 +571,6 @@ namespace LabTools
                     "Content-Type: text/plain"
                 );
             }
-        }
-
-        private static byte[] ReadFileBytesShared(string filePath)
-        {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var ms = new MemoryStream();
-            fs.CopyTo(ms);
-            return ms.ToArray();
         }
 
         private static string DecodeQueryComponent(string raw)
@@ -679,47 +687,60 @@ namespace LabTools
 
             if (type == "droppedFiles")
             {
-                var droppedItems = new List<object>();
+                var droppedRawPaths = new List<string>();
                 if (e.AdditionalObjects != null)
                 {
                     foreach (object extra in e.AdditionalObjects)
                     {
                         if (extra is CoreWebView2File file && !string.IsNullOrWhiteSpace(file.Path))
                         {
-                            string p = file.Path;
-                            if (Directory.Exists(p))
-                            {
-                                foreach (string img in LabEngine.FastEnumerateImageFiles(p, CancellationToken.None))
-                                {
-                                    droppedItems.Add(new
-                                    {
-                                        id = img + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
-                                        FileName = Path.GetFileName(img),
-                                        FullPath = img,
-                                        Checked = true,
-                                        PreviewUrl = ToPhotoUrl(img)
-                                    });
-                                }
-                            }
-                            else if (File.Exists(p) &&
-                                     LabEngine.ImageExtensions.Contains(Path.GetExtension(p)) &&
-                                     Path.GetFileName(p).IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
-                            {
-                                droppedItems.Add(new
-                                {
-                                    id = p + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
-                                    FileName = Path.GetFileName(p),
-                                    FullPath = p,
-                                    Checked = true,
-                                    PreviewUrl = ToPhotoUrl(p)
-                                });
-                            }
+                            droppedRawPaths.Add(file.Path);
                         }
                     }
                 }
-                if (droppedItems.Count > 0)
+
+                if (droppedRawPaths.Count > 0)
                 {
-                    PostEvent("filesDropped", new { items = droppedItems });
+                    string printedDir = _config.PrintedFolder;
+                    string downloadsDir = _config.DownloadsFolder;
+                    _ = Task.Run(() =>
+                    {
+                        try
+                        {
+                            var candidatePaths = new List<string>();
+                            foreach (string p in droppedRawPaths)
+                            {
+                                if (Directory.Exists(p))
+                                {
+                                    foreach (string img in LabEngine.FastEnumerateImageFiles(p, CancellationToken.None))
+                                    {
+                                        candidatePaths.Add(img);
+                                    }
+                                }
+                                else if (File.Exists(p) &&
+                                         LabEngine.ImageExtensions.Contains(Path.GetExtension(p)) &&
+                                         Path.GetFileName(p).IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
+                                {
+                                    candidatePaths.Add(p);
+                                }
+                            }
+
+                            var uniquePaths = LabEngine.DeduplicatePathsByFileName(candidatePaths, printedDir, downloadsDir);
+                            if (uniquePaths.Count > 0)
+                            {
+                                var droppedItems = uniquePaths.Select(img => new
+                                {
+                                    id = img + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                                    FileName = Path.GetFileName(img),
+                                    FullPath = img,
+                                    Checked = true,
+                                    PreviewUrl = ToPhotoUrl(img)
+                                }).ToList();
+                                PostEvent("filesDropped", new { items = droppedItems });
+                            }
+                        }
+                        catch { }
+                    });
                 }
                 return;
             }
@@ -849,10 +870,11 @@ namespace LabTools
 
             if (dlg.ShowDialog(this) == DialogResult.OK)
             {
-                foreach (string fullPath in dlg.FileNames)
+                var filtered = dlg.FileNames.Where(fp =>
+                    Path.GetFileName(fp).IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0);
+                foreach (string fullPath in LabEngine.DeduplicatePathsByFileName(filtered, _config.PrintedFolder, _config.DownloadsFolder))
                 {
                     string fileName = Path.GetFileName(fullPath);
-                    if (fileName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     results.Add(new
                     {
                         id = fullPath + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
@@ -1351,6 +1373,7 @@ namespace LabTools
             string? foundCabin = null;
             string? foundSize = null;
             bool isOrder = false;
+            int isolatedDuplicateOrders = 0;
 
             try
             {
@@ -1362,8 +1385,8 @@ namespace LabTools
                     string safeCabin = LabEngine.SanitizePathToken(query);
                     var searchRoots = new[]
                     {
-                        Path.Combine(_config.DownloadsFolder, safeCabin),
-                        Path.Combine(_config.PrintedFolder, safeCabin)
+                        Path.Combine(_config.PrintedFolder, safeCabin),
+                        Path.Combine(_config.DownloadsFolder, safeCabin)
                     };
 
                     foreach (string root in searchRoots)
@@ -1386,6 +1409,23 @@ namespace LabTools
                     {
                         foundCabin = orderHit.Cabin;
                         foundSize = string.IsNullOrWhiteSpace(orderHit.PrintSize) ? null : orderHit.PrintSize;
+
+                        var targetPhotos = new HashSet<string>(
+                            orderHit.FilePaths
+                                .Select(fp => Path.GetFileName(fp).Trim())
+                                .Where(fn => !string.IsNullOrEmpty(fn)),
+                            StringComparer.OrdinalIgnoreCase
+                        );
+                        if (targetPhotos.Count > 0 && !token.IsCancellationRequested)
+                        {
+                            isolatedDuplicateOrders = IsolateDuplicateOrdersForSearch(
+                                queryWithoutExt,
+                                orderHit.SourcePath,
+                                targetPhotos,
+                                token
+                            );
+                        }
+
                         matchedPaths.AddRange(orderHit.FilePaths.Where(File.Exists));
                     }
                 }
@@ -1446,9 +1486,12 @@ namespace LabTools
                 };
             }
 
-            var uniqueFiles = matchedPaths
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase)
+            var uniqueFiles = LabEngine.DeduplicatePathsByFileName(
+                    matchedPaths,
+                    _config.PrintedFolder,
+                    _config.DownloadsFolder,
+                    sortByFileName: true
+                )
                 .Select(fp => new
                 {
                     id = fp + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
@@ -1460,10 +1503,16 @@ namespace LabTools
                 })
                 .ToList();
 
+            string dupOrderNote = isolatedDuplicateOrders > 0
+                ? (isolatedDuplicateOrders == 1
+                    ? " (Isolated 1 duplicate order)"
+                    : $" (Isolated {isolatedDuplicateOrders} duplicate orders)")
+                : "";
+
             string statusMsg = isOrder
                 ? (uniqueFiles.Count > 0
-                    ? $"Found Order {queryWithoutExt} with {uniqueFiles.Count} photo(s) (ready to print)."
-                    : $"Order {queryWithoutExt} not found in current cruise ({_config.CurrentVoyage}) or photos not in {_config.PrintedFolder}.")
+                    ? $"Found Order {queryWithoutExt} with {uniqueFiles.Count} photo(s) (ready to print){dupOrderNote}."
+                    : $"Order {queryWithoutExt} not found in current cruise ({_config.CurrentVoyage}) or photos not in {_config.PrintedFolder}{dupOrderNote}.")
                 : $"Ready - Found {uniqueFiles.Count} matching files.";
 
             return new
@@ -1473,9 +1522,64 @@ namespace LabTools
                 size = foundSize,
                 isOrder,
                 orderId = queryWithoutExt,
+                isolatedDuplicateOrders,
                 cancelled = false,
                 statusMessage = statusMsg
             };
+        }
+
+        private int IsolateDuplicateOrdersForSearch(
+            string currentOrderId,
+            string? currentOrderSourcePath,
+            HashSet<string> targetPhotos,
+            CancellationToken token)
+        {
+            if (targetPhotos.Count == 0) return 0;
+
+            string currentVoyage = LabEngine.GetNetworkVoyage(_config);
+            DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyage);
+            string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
+            string incomingDir = _config.GetEffectiveIncomingOrdersFolder();
+
+            var dirsToScan = new[] { ordersDir, incomingDir }
+                .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            int totalIsolated = 0;
+            bool removedIncoming = false;
+
+            foreach (string dir in dirsToScan)
+            {
+                if (token.IsCancellationRequested) break;
+                var movedPaths = LabEngine.IsolateDuplicateOrderFiles(
+                    dir,
+                    currentOrderId,
+                    currentOrderSourcePath,
+                    targetPhotos,
+                    cutoff,
+                    token
+                );
+
+                foreach (string movedPath in movedPaths)
+                {
+                    totalIsolated++;
+                    _orderCabinIndex.TryRemove(movedPath, out _);
+                    _parsedOrderDetailsCache.TryRemove(movedPath, out _);
+                    string dupId = Path.GetFileNameWithoutExtension(movedPath).Trim();
+                    if (!string.IsNullOrEmpty(dupId) && _incomingOrdersById.TryRemove(dupId, out _))
+                    {
+                        removedIncoming = true;
+                    }
+                }
+            }
+
+            if (removedIncoming)
+            {
+                ScheduleSaveIncomingOrdersCache();
+            }
+
+            return totalIsolated;
         }
 
         private CabinOrderInfo? FindOrderById(string orderId, CancellationToken token)
@@ -1610,8 +1714,24 @@ namespace LabTools
             {
                 string fn = Path.GetFileName(fullPath);
                 string bn = Path.GetFileNameWithoutExtension(fullPath);
-                if (!string.IsNullOrWhiteSpace(fn)) _photoPathCache[fn] = fullPath;
-                if (!string.IsNullOrWhiteSpace(bn)) _photoPathCache.TryAdd(bn, fullPath);
+                int incomingPriority = LabEngine.GetPhotoSourcePriority(fullPath, _config.PrintedFolder, _config.DownloadsFolder);
+
+                void UpsertKey(string key)
+                {
+                    if (string.IsNullOrWhiteSpace(key)) return;
+                    _photoPathCache.AddOrUpdate(
+                        key,
+                        fullPath,
+                        (_, existing) =>
+                        {
+                            int existingPriority = LabEngine.GetPhotoSourcePriority(existing, _config.PrintedFolder, _config.DownloadsFolder);
+                            return incomingPriority <= existingPriority ? fullPath : existing;
+                        }
+                    );
+                }
+
+                UpsertKey(fn);
+                UpsertKey(bn);
             }
             catch { }
         }
@@ -1624,6 +1744,12 @@ namespace LabTools
                 if (string.IsNullOrWhiteSpace(fp)) continue;
                 resolved.Add(ResolvePhotoPath(fp, source.Cabin));
             }
+            var deduped = LabEngine.DeduplicatePathsByFileName(
+                resolved,
+                _config.PrintedFolder,
+                _config.DownloadsFolder,
+                sortByFileName: false
+            );
             return new CabinOrderInfo
             {
                 OrderId = source.OrderId,
@@ -1633,7 +1759,7 @@ namespace LabTools
                 OrderType = source.OrderType,
                 Qty = source.Qty,
                 SourcePath = source.SourcePath,
-                FilePaths = resolved
+                FilePaths = deduped
             };
         }
 
@@ -1654,13 +1780,13 @@ namespace LabTools
 
             string safeCabin = LabEngine.SanitizePathToken(cabinHint);
 
-            // 1. Direct O(1) checks in cabin subfolders first (Downloads\{cabin}, Printed\{cabin}, ToPrint\{cabin})
+            // 1. Direct O(1) checks in cabin subfolders first (Printed\{cabin} before Downloads\{cabin})
             if (!string.IsNullOrWhiteSpace(safeCabin))
             {
                 string[] cabinCandidates =
                 {
-                    !string.IsNullOrWhiteSpace(_config.DownloadsFolder) ? Path.Combine(_config.DownloadsFolder, safeCabin, fileName) : "",
                     !string.IsNullOrWhiteSpace(_config.PrintedFolder) ? Path.Combine(_config.PrintedFolder, safeCabin, fileName) : "",
+                    !string.IsNullOrWhiteSpace(_config.DownloadsFolder) ? Path.Combine(_config.DownloadsFolder, safeCabin, fileName) : "",
                     !string.IsNullOrWhiteSpace(_config.ToPrintFolder) ? Path.Combine(_config.ToPrintFolder, safeCabin, fileName) : ""
                 };
                 foreach (string candidate in cabinCandidates)
@@ -1697,13 +1823,13 @@ namespace LabTools
                 File.Exists(cachedBase))
                 return cachedBase;
 
-            // 4. Targeted nested scan inside the cabin's subfolders (e.g. Printed\{cabin}\Event\...)
+            // 4. Targeted nested scan inside the cabin's subfolders (Printed\{cabin} before Downloads\{cabin})
             if (!string.IsNullOrWhiteSpace(safeCabin))
             {
                 string[] cabinRoots =
                 {
-                    !string.IsNullOrWhiteSpace(_config.DownloadsFolder) ? Path.Combine(_config.DownloadsFolder, safeCabin) : "",
                     !string.IsNullOrWhiteSpace(_config.PrintedFolder) ? Path.Combine(_config.PrintedFolder, safeCabin) : "",
+                    !string.IsNullOrWhiteSpace(_config.DownloadsFolder) ? Path.Combine(_config.DownloadsFolder, safeCabin) : "",
                     !string.IsNullOrWhiteSpace(_config.ToPrintFolder) ? Path.Combine(_config.ToPrintFolder, safeCabin) : ""
                 };
                 foreach (string cabinRoot in cabinRoots)
@@ -1794,9 +1920,12 @@ namespace LabTools
                 StringComparer.OrdinalIgnoreCase
             );
 
-            var resolved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var matchedPaths = new List<string>();
+            var resolvedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var resolvedBaseNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var roots = new[] { _config.PrintedFolder, _config.DownloadsFolder }
-                .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d));
+                .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
 
             foreach (string root in roots)
             {
@@ -1806,28 +1935,38 @@ namespace LabTools
                     string bn = Path.GetFileNameWithoutExtension(fp);
                     if (targetNames.Contains(fn) || targetBases.Contains(bn))
                     {
-                        resolved[fn] = fp;
+                        matchedPaths.Add(fp);
+                        resolvedFileNames.Add(fn);
+                        if (!string.IsNullOrEmpty(bn)) resolvedBaseNames.Add(bn);
                     }
                 }
             }
 
             foreach (string target in targetNames)
             {
-                if (!resolved.ContainsKey(target))
+                string targetBase = Path.GetFileNameWithoutExtension(target);
+                if (!resolvedFileNames.Contains(target) &&
+                    (string.IsNullOrEmpty(targetBase) || !resolvedBaseNames.Contains(targetBase)))
                 {
-                    resolved[target] = Path.Combine(_config.PrintedFolder, target);
+                    matchedPaths.Add(Path.Combine(_config.PrintedFolder, target));
+                    resolvedFileNames.Add(target);
+                    if (!string.IsNullOrEmpty(targetBase)) resolvedBaseNames.Add(targetBase);
                 }
             }
 
-            return resolved
-                .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(kv => new
+            return LabEngine.DeduplicatePathsByFileName(
+                    matchedPaths,
+                    _config.PrintedFolder,
+                    _config.DownloadsFolder,
+                    sortByFileName: true
+                )
+                .Select(fp => new
                 {
-                    id = kv.Value + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
-                    FileName = kv.Key,
-                    FullPath = kv.Value,
+                    id = fp + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                    FileName = Path.GetFileName(fp),
+                    FullPath = fp,
                     Checked = true,
-                    PreviewUrl = ToPhotoUrl(kv.Value)
+                    PreviewUrl = ToPhotoUrl(fp)
                 })
                 .ToList();
         }
@@ -2254,8 +2393,7 @@ namespace LabTools
                 : @"Z:\PixelsOrder\Prints";
             Directory.CreateDirectory(borderedDir);
             string safeName = LabEngine.SanitizePathToken(fileName, "BORDERED.jpg");
-            string destPath = Path.Combine(borderedDir, safeName);
-            WriteDataUrlToFile(dataUrl, destPath);
+            string destPath = WriteDataUrlToFile(dataUrl, Path.Combine(borderedDir, safeName));
 
             return new
             {
@@ -2301,8 +2439,7 @@ namespace LabTools
                         : @"Z:\PixelsOrder\Prints";
                     Directory.CreateDirectory(borderedDir);
                     string safeName = LabEngine.SanitizePathToken(fName, "BORDERED.jpg");
-                    string destPath = Path.Combine(borderedDir, safeName);
-                    WriteDataUrlToFile(flattenedDataUrl, destPath);
+                    string destPath = WriteDataUrlToFile(flattenedDataUrl, Path.Combine(borderedDir, safeName));
                     fPath = destPath;
                     fName = Path.GetFileName(destPath);
                 }
@@ -2589,7 +2726,7 @@ namespace LabTools
                 if (string.IsNullOrEmpty(ext)) ext = ".jpg";
 
                 string newName = $"{numStr}_{cabin}_{size}_{photoBase}_{seller}{ext}";
-                File.Copy(srcPath, Path.Combine(_config.PrintshopFolder, newName), overwrite: true);
+                LabEngine.CopyFileSharedBuffered(srcPath, Path.Combine(_config.PrintshopFolder, newName));
                 generatedNumbers.Add(numStr);
                 nextNum++;
             }
@@ -2625,7 +2762,7 @@ namespace LabTools
             if (string.IsNullOrEmpty(ext)) ext = ".jpg";
 
             string newName = $"{numPrefix}_{cabin}_{size}_{photoName}_{seller}{ext}";
-            File.Copy(srcPath, Path.Combine(_config.PrintshopFolder, newName), overwrite: true);
+            LabEngine.CopyFileSharedBuffered(srcPath, Path.Combine(_config.PrintshopFolder, newName));
 
             string doneDir = Path.Combine(_config.HubAppCanvasFolder, "Done");
             Directory.CreateDirectory(doneDir);
@@ -2884,14 +3021,40 @@ namespace LabTools
             return "Waiting for incoming orders...";
         }
 
-        private static void WriteDataUrlToFile(string dataUrl, string destPath)
+        private static string WriteDataUrlToFile(string dataUrl, string destPath)
         {
             int commaIdx = dataUrl.IndexOf(',');
             if (commaIdx < 0) throw new InvalidDataException("Invalid image data URL.");
             byte[] bytes = Convert.FromBase64String(dataUrl.Substring(commaIdx + 1));
             string? dir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllBytes(destPath, bytes);
+
+            for (int attempt = 1; attempt <= 4; attempt++)
+            {
+                try
+                {
+                    File.WriteAllBytes(destPath, bytes);
+                    return destPath;
+                }
+                catch (IOException) when (attempt < 4)
+                {
+                    Thread.Sleep(120 * attempt);
+                }
+                catch (IOException)
+                {
+                    // If the target filename is still locked by a printer spooler, write a unique sibling file
+                    string baseName = Path.GetFileNameWithoutExtension(destPath);
+                    string ext = Path.GetExtension(destPath);
+                    string fallback = Path.Combine(
+                        dir ?? "",
+                        $"{baseName}_{DateTime.Now:HHmmssfff}{ext}"
+                    );
+                    File.WriteAllBytes(fallback, bytes);
+                    return fallback;
+                }
+            }
+
+            return destPath;
         }
 
         private void SetupWatchers()
