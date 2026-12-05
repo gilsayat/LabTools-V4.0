@@ -64,6 +64,7 @@ namespace LabTools
         private System.Threading.Timer? _incomingPollTimer;
         private System.Threading.Timer? _incomingSaveDebounce;
         private DateTime _lastSelfConfigWriteUtc = DateTime.MinValue;
+        private readonly object _searchCtsLock = new object();
         private CancellationTokenSource? _searchCts;
         private double _desiredZoomFactor = 1.0;
         private bool _appReadySignaled;
@@ -382,7 +383,7 @@ namespace LabTools
             {
                 StartupFailed?.Invoke();
                 MessageBox.Show(
-                    "Microsoft Edge WebView2 Runtime is required to run LabTools v4.2.\n\nPlease install the Evergreen WebView2 Runtime and relaunch.",
+                    "Microsoft Edge WebView2 Runtime is required to run LabTools v4.3.\n\nPlease install the Evergreen WebView2 Runtime and relaunch.",
                     MainForm.AppTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
@@ -435,7 +436,7 @@ namespace LabTools
                             stream,
                             200,
                             "OK",
-                            $"Content-Type: {mime}\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
+                            $"Content-Type: {mime}\r\nCache-Control: private, max-age=300\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
                         );
                         return;
                     }
@@ -473,7 +474,7 @@ namespace LabTools
                                                 new MemoryStream(imgBytes, writable: false),
                                                 200,
                                                 "OK",
-                                                $"Content-Type: {mime}\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
+                                                $"Content-Type: {mime}\r\nCache-Control: private, max-age=300\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
                                             );
                                         }
                                         else
@@ -1018,7 +1019,7 @@ namespace LabTools
         private static string NormalizeLayoutMode(string? layoutMode, bool isDual)
         {
             string raw = (layoutMode ?? "").Trim().ToLowerInvariant();
-            if (raw == "single" || raw == "dual-lr" || raw == "dual-tb" || raw == "quad" || raw == "dual-auto")
+            if (raw == "single" || raw == "dual-lr" || raw == "dual-tb" || raw == "quad" || raw == "dual-auto" || raw == "custom")
             {
                 return raw;
             }
@@ -1037,6 +1038,7 @@ namespace LabTools
                     "search" => HandleSearch(payload),
                     "importList" => HandleImportList(payload),
                     "checkOrders" => HandleCheckOrders(payload),
+                    "saveBorderedPhoto" => HandleSaveBorderedPhoto(payload),
                     "print" => HandlePrint(payload),
                     "copyToUsb" => HandleCopyFiles(payload, isUsb: true),
                     "copyToDownloads" => HandleCopyFiles(payload, isUsb: false),
@@ -1135,6 +1137,8 @@ namespace LabTools
                     t.Path,
                     t.IsDual,
                     LayoutMode = NormalizeLayoutMode(t.LayoutMode, t.IsDual),
+                    PaperSize = string.IsNullOrWhiteSpace(t.PaperSize) ? "8x10" : t.PaperSize.Trim(),
+                    Slots = t.Slots,
                     ImageDataUrl = (!string.IsNullOrWhiteSpace(t.Path) && File.Exists(t.Path))
                         ? ToBorderPhotoUrl(t.Path)
                         : null
@@ -1198,7 +1202,23 @@ namespace LabTools
                     string path = tObj["Path"]?.GetValue<string>()?.Trim() ?? "";
                     bool isDualRaw = tObj["IsDual"]?.GetValue<bool>() ?? false;
                     string layoutMode = NormalizeLayoutMode(tObj["LayoutMode"]?.GetValue<string>(), isDualRaw);
-                    bool isDual = layoutMode != "single";
+                    string paperSize = tObj["PaperSize"]?.GetValue<string>()?.Trim() ?? "";
+                    if (string.IsNullOrWhiteSpace(paperSize)) paperSize = "8x10";
+                    List<CustomBorderSlot>? slots = null;
+                    if (tObj["Slots"] is JsonArray slotsArr && slotsArr.Count > 0)
+                    {
+                        try
+                        {
+                            var parsedSlots = JsonSerializer.Deserialize<List<CustomBorderSlot>>(slotsArr.ToJsonString(), JsonOptions);
+                            if (parsedSlots != null && parsedSlots.Count > 0)
+                            {
+                                slots = parsedSlots;
+                                layoutMode = "custom";
+                            }
+                        }
+                        catch { }
+                    }
+                    bool isDual = layoutMode == "custom" ? (slots != null && slots.Count > 1) : layoutMode != "single";
                     string? dataUrl = tObj["ImageDataUrl"]?.GetValue<string>();
 
                     // If user uploaded a new custom border PNG in browser-style file input, persist it next to BorderedPrintsFolder
@@ -1226,7 +1246,9 @@ namespace LabTools
                             Name = name,
                             Path = path,
                             IsDual = isDual,
-                            LayoutMode = layoutMode
+                            LayoutMode = layoutMode,
+                            PaperSize = paperSize,
+                            Slots = slots
                         });
                     }
                 }
@@ -1259,13 +1281,33 @@ namespace LabTools
         private object HandleSaveConfig(JsonObject payload)
         {
             bool syncAllPcs = payload["syncAllPcs"]?.GetValue<bool>() ?? false;
+            string prevMaster = _config.MasterSyncFolder ?? "";
+            string prevDownloads = _config.DownloadsFolder ?? "";
+            string prevPrintshop = _config.PrintshopFolder ?? "";
+            string prevHubCanvas = _config.HubAppCanvasFolder ?? "";
+            string prevOrders = _config.OrdersFolder ?? "";
+            string prevIncoming = _config.IncomingOrdersFolder ?? "";
+
             if (payload["config"] is JsonObject cfgNode)
             {
                 ApplyUiConfigToNative(cfgNode);
             }
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             _config.Save(syncAllFoldersAcrossPcs: syncAllPcs);
-            SetupWatchers();
+            _lastSelfConfigWriteUtc = DateTime.UtcNow;
+
+            bool watchedFoldersChanged =
+                !string.Equals(prevMaster, _config.MasterSyncFolder ?? "", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(prevDownloads, _config.DownloadsFolder ?? "", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(prevPrintshop, _config.PrintshopFolder ?? "", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(prevHubCanvas, _config.HubAppCanvasFolder ?? "", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(prevOrders, _config.OrdersFolder ?? "", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(prevIncoming, _config.IncomingOrdersFolder ?? "", StringComparison.OrdinalIgnoreCase);
+
+            if (watchedFoldersChanged)
+            {
+                SetupWatchers();
+            }
             return new { saved = true, config = SerializeConfigForUi(_config) };
         }
 
@@ -1288,9 +1330,15 @@ namespace LabTools
 
         private object HandleSearch(JsonObject payload)
         {
-            _searchCts?.Cancel();
-            _searchCts = new CancellationTokenSource();
-            CancellationToken token = _searchCts.Token;
+            CancellationTokenSource cts;
+            lock (_searchCtsLock)
+            {
+                try { _searchCts?.Cancel(); } catch { }
+                try { _searchCts?.Dispose(); } catch { }
+                cts = new CancellationTokenSource();
+                _searchCts = cts;
+            }
+            CancellationToken token = cts.Token;
 
             string query = (payload["query"]?.GetValue<string>() ?? "").Trim();
             if (query.Length <= 3)
@@ -1304,72 +1352,98 @@ namespace LabTools
             string? foundSize = null;
             bool isOrder = false;
 
-            // 1. Cabin Search (4-5 chars)
-            if (LabEngine.CabinSearchRegex.IsMatch(query) ||
-                (query.Length >= 4 && query.Length <= 5 && !query.Contains(' ') && !query.Contains(',')))
+            try
             {
-                foundCabin = query;
-                string safeCabin = LabEngine.SanitizePathToken(query);
-                var searchRoots = new[]
+                // 1. Cabin Search (4-5 chars)
+                if (LabEngine.CabinSearchRegex.IsMatch(query) ||
+                    (query.Length >= 4 && query.Length <= 5 && !query.Contains(' ') && !query.Contains(',')))
                 {
-                    Path.Combine(_config.DownloadsFolder, safeCabin),
-                    Path.Combine(_config.PrintedFolder, safeCabin)
-                };
-
-                foreach (string root in searchRoots)
-                {
-                    if (!Directory.Exists(root)) continue;
-                    foreach (string file in LabEngine.FastEnumerateImageFiles(root, token))
+                    foundCabin = query;
+                    string safeCabin = LabEngine.SanitizePathToken(query);
+                    var searchRoots = new[]
                     {
-                        matchedPaths.Add(file);
-                    }
-                }
-            }
-            // 2. Order ID Search (7-8 digits)
-            else if (LabEngine.OrderSearchRegex.IsMatch(queryWithoutExt))
-            {
-                isOrder = true;
-                var orderHit = FindOrderById(queryWithoutExt, token);
-                if (orderHit != null)
-                {
-                    foundCabin = orderHit.Cabin;
-                    foundSize = string.IsNullOrWhiteSpace(orderHit.PrintSize) ? null : orderHit.PrintSize;
-                    matchedPaths.AddRange(orderHit.FilePaths.Where(File.Exists));
-                }
-            }
-            // 3. Exact photo tokens or filename substring
-            else
-            {
-                string[] tokens = Regex.Split(query, @"[,\s\t\r\n]+")
-                    .Select(t => Path.GetFileNameWithoutExtension(t).Trim())
-                    .Where(t => t.Length > 0)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
+                        Path.Combine(_config.DownloadsFolder, safeCabin),
+                        Path.Combine(_config.PrintedFolder, safeCabin)
+                    };
 
-                var exactSet = new HashSet<string>(tokens, StringComparer.OrdinalIgnoreCase);
-                bool useExact = tokens.Length > 1 || (tokens.Length == 1 && Regex.IsMatch(tokens[0], @"^[pP]\d{6,12}$"));
-
-                var roots = new[] { _config.PrintedFolder, _config.DownloadsFolder }
-                    .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
-                    .Distinct(StringComparer.OrdinalIgnoreCase);
-
-                foreach (string root in roots)
-                {
-                    foreach (string file in LabEngine.FastEnumerateImageFiles(root, token))
+                    foreach (string root in searchRoots)
                     {
-                        string fileName = Path.GetFileName(file);
-                        string baseName = Path.GetFileNameWithoutExtension(file);
-                        if (useExact)
+                        if (token.IsCancellationRequested) break;
+                        if (!Directory.Exists(root)) continue;
+                        foreach (string file in LabEngine.FastEnumerateImageFiles(root, token))
                         {
-                            if (exactSet.Contains(baseName) || exactSet.Contains(fileName))
-                                matchedPaths.Add(file);
-                        }
-                        else if (fileName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
+                            if (token.IsCancellationRequested) break;
                             matchedPaths.Add(file);
                         }
                     }
                 }
+                // 2. Order ID Search (7-8 digits)
+                else if (LabEngine.OrderSearchRegex.IsMatch(queryWithoutExt))
+                {
+                    isOrder = true;
+                    var orderHit = FindOrderById(queryWithoutExt, token);
+                    if (orderHit != null)
+                    {
+                        foundCabin = orderHit.Cabin;
+                        foundSize = string.IsNullOrWhiteSpace(orderHit.PrintSize) ? null : orderHit.PrintSize;
+                        matchedPaths.AddRange(orderHit.FilePaths.Where(File.Exists));
+                    }
+                }
+                // 3. Exact photo tokens or filename substring
+                else
+                {
+                    string[] tokens = Regex.Split(query, @"[,\s\t\r\n]+")
+                        .Select(t => Path.GetFileNameWithoutExtension(t).Trim())
+                        .Where(t => t.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+
+                    var exactSet = new HashSet<string>(tokens, StringComparer.OrdinalIgnoreCase);
+                    bool useExact = tokens.Length > 1 || (tokens.Length == 1 && Regex.IsMatch(tokens[0], @"^[pP]\d{6,12}$"));
+
+                    var roots = new[] { _config.PrintedFolder, _config.DownloadsFolder }
+                        .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+                        .Distinct(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (string root in roots)
+                    {
+                        if (token.IsCancellationRequested) break;
+                        foreach (string file in LabEngine.FastEnumerateImageFiles(root, token))
+                        {
+                            if (token.IsCancellationRequested) break;
+                            string fileName = Path.GetFileName(file);
+                            string baseName = Path.GetFileNameWithoutExtension(file);
+                            if (useExact)
+                            {
+                                if (exactSet.Contains(baseName) || exactSet.Contains(fileName))
+                                    matchedPaths.Add(file);
+                            }
+                            else if (fileName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                matchedPaths.Add(file);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return new
+                {
+                    files = Array.Empty<object>(),
+                    cancelled = true,
+                    statusMessage = ""
+                };
+            }
+
+            if (token.IsCancellationRequested)
+            {
+                return new
+                {
+                    files = Array.Empty<object>(),
+                    cancelled = true,
+                    statusMessage = ""
+                };
             }
 
             var uniqueFiles = matchedPaths
@@ -1399,6 +1473,7 @@ namespace LabTools
                 size = foundSize,
                 isOrder,
                 orderId = queryWithoutExt,
+                cancelled = false,
                 statusMessage = statusMsg
             };
         }
@@ -2167,6 +2242,29 @@ namespace LabTools
             };
         }
 
+        private object HandleSaveBorderedPhoto(JsonObject payload)
+        {
+            string fileName = payload["fileName"]?.GetValue<string>() ?? "BORDERED.jpg";
+            string dataUrl = payload["dataUrl"]?.GetValue<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(dataUrl))
+                throw new InvalidOperationException("No flattened image data was provided.");
+
+            string borderedDir = !string.IsNullOrWhiteSpace(_config.BorderedPrintsFolder)
+                ? _config.BorderedPrintsFolder
+                : @"Z:\PixelsOrder\Prints";
+            Directory.CreateDirectory(borderedDir);
+            string safeName = LabEngine.SanitizePathToken(fileName, "BORDERED.jpg");
+            string destPath = Path.Combine(borderedDir, safeName);
+            WriteDataUrlToFile(dataUrl, destPath);
+
+            return new
+            {
+                fileName = Path.GetFileName(destPath),
+                fullPath = destPath,
+                previewUrl = ToBorderPhotoUrl(destPath)
+            };
+        }
+
         private object HandlePrint(JsonObject payload)
         {
             string printSize = payload["printSize"]?.GetValue<string>() ?? "4-Wallets (vert)";
@@ -2221,13 +2319,18 @@ namespace LabTools
 
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             int orderIdNum = _config.AllocateNextOrderId(ScanMaxOrderIdFromHistory);
+            _lastSelfConfigWriteUtc = DateTime.UtcNow;
             string orderId = orderIdNum.ToString("D7", CultureInfo.InvariantCulture);
+
+            string effectiveTicketSize = isFlattenedBorder
+                ? (string.IsNullOrWhiteSpace(ticketPrintSize) ? "8x10" : ticketPrintSize.Trim())
+                : printSize;
 
             string ticketPayload = BuildNativeTicket(
                 orderFirstName: orderType,
                 orderLastName: "",
                 cabinNum: cabinNum,
-                printSize: printSize,
+                printSize: effectiveTicketSize,
                 qty: qty,
                 filePaths: finalPaths,
                 appendAuto4W: appendAuto4W,
@@ -2308,6 +2411,7 @@ namespace LabTools
 
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             int orderIdNum = _config.AllocateNextOrderId(ScanMaxOrderIdFromHistory);
+            _lastSelfConfigWriteUtc = DateTime.UtcNow;
             string orderId = orderIdNum.ToString("D7", CultureInfo.InvariantCulture);
 
             string ticketPayload = BuildNativeTicket(
@@ -2552,6 +2656,7 @@ namespace LabTools
             _config.CurrentVoyage = voyage;
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             _config.Save(syncAllFoldersAcrossPcs: false);
+            _lastSelfConfigWriteUtc = DateTime.UtcNow;
             _hasCompletedSessionOrderScan = false;
             _lastSharedIncomingWriteTicks = 0;
             EnsureIncomingOrdersLoaded(refreshSharedIfChanged: true, voyage);
@@ -2592,6 +2697,7 @@ namespace LabTools
 
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             int orderIdNum = _config.AllocateNextOrderId(ScanMaxOrderIdFromHistory);
+            _lastSelfConfigWriteUtc = DateTime.UtcNow;
             string newOrderId = orderIdNum.ToString("D7", CultureInfo.InvariantCulture);
 
             string ticketPayload = BuildNativeTicket(
@@ -2806,7 +2912,7 @@ namespace LabTools
                     };
                     FileSystemEventHandler onMasterChange = (_, _) =>
                     {
-                        if ((DateTime.UtcNow - _lastSelfConfigWriteUtc).TotalMilliseconds < 900) return;
+                        if ((DateTime.UtcNow - _lastSelfConfigWriteUtc).TotalMilliseconds < 2500) return;
                         _masterReloadDebounce?.Dispose();
                         _masterReloadDebounce = new System.Threading.Timer(_ =>
                         {

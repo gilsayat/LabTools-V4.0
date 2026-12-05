@@ -18,6 +18,7 @@ import {
   AppConfig,
   BorderLayoutMode,
   CabinOrderInfo,
+  CustomBorderSlot,
   FileItem,
   HistoryRecord,
   HubCanvasItem,
@@ -33,6 +34,7 @@ import {
   getThemePalette,
   loadConfig,
   resolveTemplateLayoutMode,
+  resolveTemplatePaperSize,
   sanitizePathToken,
   saveConfig,
 } from './lib/configEngine';
@@ -109,6 +111,13 @@ interface NativeSearchResponse {
   isOrder?: boolean;
   orderId?: string;
   statusMessage?: string;
+  cancelled?: boolean;
+}
+
+interface NativeSaveBorderedPhotoResponse {
+  fileName: string;
+  fullPath: string;
+  previewUrl?: string;
 }
 
 interface NativePrintResponse {
@@ -144,6 +153,8 @@ interface BorderQueueState {
   borderUrl: string;
   borderPath?: string;
   layoutMode: BorderLayoutMode;
+  customSlots?: CustomBorderSlot[];
+  ticketPrintSize: string;
   prefix: string;
   printSize: string;
   orderType: string;
@@ -268,10 +279,23 @@ export default function App() {
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchTimerRef = useRef<number | null>(null);
+  const searchRequestIdRef = useRef<number>(0);
+  const borderApplyBusyRef = useRef<boolean>(false);
   const copyRafRef = useRef<number | null>(null);
   const progressHideTimerRef = useRef<number | null>(null);
   const skipNextNativeSaveRef = useRef<boolean>(true);
   const nativeInitDoneRef = useRef<boolean>(false);
+
+  const handleCabinInputChange = useCallback((rawValue: string) => {
+    setCabinNumber(rawValue.replace(/\D+/g, ''));
+  }, []);
+
+  const handleCabinKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key.length === 1 && !/^\d$/.test(e.key)) {
+      e.preventDefault();
+    }
+  }, []);
   const isOnline = useOnlineStatus();
   const isNativeDesktop = isWebView2Host();
 
@@ -706,19 +730,23 @@ export default function App() {
         return;
       }
 
+      const requestId = ++searchRequestIdRef.current;
+
       if (isNativeDesktop) {
         setIsSearching(true);
         setProgress({ visible: true, percent: 25 });
         setStatusMessage(`Searching for "${query}"...`);
-        invokeNative<NativeSearchResponse>('search', { query })
+        invokeNative<NativeSearchResponse>('search', { query }, 30000)
           .then((res) => {
+            if (requestId !== searchRequestIdRef.current || res?.cancelled) return;
             const matched = (res?.files ?? []).map((f) => ({
               ...f,
               PreviewUrl: f.PreviewUrl || toNativePhotoUrl(f.FullPath),
             }));
             setFiles(matched);
-            if (res?.cabin) setCabinNumber(res.cabin);
-            else if (options?.preserveCabin) setCabinNumber(options.preserveCabin);
+            if (res?.cabin) setCabinNumber(res.cabin.replace(/\D+/g, '') || res.cabin);
+            else if (options?.preserveCabin)
+              setCabinNumber(options.preserveCabin.replace(/\D+/g, '') || options.preserveCabin);
             if (res?.size) setPrintSize(res.size);
             if (res?.isOrder) setPrintQty(1);
             if (matched.length > 0) {
@@ -731,9 +759,11 @@ export default function App() {
             );
           })
           .catch((err: Error) => {
+            if (requestId !== searchRequestIdRef.current) return;
             setStatusMessage(`Search error: ${err.message}`);
           })
           .finally(() => {
+            if (requestId !== searchRequestIdRef.current) return;
             setIsSearching(false);
             setProgress({ visible: true, percent: 100 });
             progressHideTimerRef.current = window.setTimeout(() => {
@@ -890,6 +920,7 @@ export default function App() {
   );
 
   const handleClearAll = () => {
+    searchRequestIdRef.current += 1;
     if (searchTimerRef.current) {
       window.clearTimeout(searchTimerRef.current);
     }
@@ -1289,9 +1320,13 @@ export default function App() {
                 [config.CurrentVoyage]: res.history,
               }));
             }
-            if (typeof res?.lastOrderId === 'number') {
+            if (typeof res?.lastOrderId === 'number' && res.lastOrderId !== config.LastOrderId) {
               skipNextNativeSaveRef.current = true;
-              setConfig((prev) => ({ ...prev, LastOrderId: res.lastOrderId! }));
+              setConfig((prev) =>
+                prev.LastOrderId === res.lastOrderId
+                  ? prev
+                  : { ...prev, LastOrderId: res.lastOrderId! }
+              );
             }
             setStatusMessage(
               res?.statusMessage ||
@@ -1315,7 +1350,7 @@ export default function App() {
         config,
         orderFirstName: activeOrderType,
         cabinNum,
-        printSize: activePrintSize,
+        printSize: isFlattenedBorder ? ticketPrintSize : activePrintSize,
         qty,
         items: itemsToPrint,
         appendAuto4W,
@@ -1444,6 +1479,14 @@ export default function App() {
             generateBuiltInBorderPng(layoutMode !== 'single');
         }
 
+        const customSlots =
+          isCustomTemplate && customTpl?.Slots && customTpl.Slots.length > 0
+            ? customTpl.Slots
+            : undefined;
+        const ticketPaperSize = isCustomTemplate
+          ? resolveTemplatePaperSize(customTpl)
+          : '8x10';
+
         setBorderQueue({
           items: checkedFiles,
           index: 0,
@@ -1451,6 +1494,8 @@ export default function App() {
           borderUrl,
           borderPath,
           layoutMode,
+          customSlots,
+          ticketPrintSize: ticketPaperSize,
           prefix,
           printSize: activeSize,
           orderType: activeOrderType,
@@ -1514,47 +1559,84 @@ export default function App() {
     void proceedPrintDispatch();
   };
 
-  const handleBorderApply = (flattenedDataUrl: string) => {
-    if (!borderQueue) return;
-    const currentItem = borderQueue.items[borderQueue.index];
+  const handleBorderApply = async (flattenedDataUrl: string) => {
+    if (!borderQueue || borderApplyBusyRef.current) return;
+    borderApplyBusyRef.current = true;
+    const queueSnapshot = borderQueue;
+    const currentItem = queueSnapshot.items[queueSnapshot.index];
     const baseName = currentItem.FileName.replace(/\.[^.]+$/, '');
-    const candidateName = `${borderQueue.prefix}${baseName}.jpg`;
+    const candidateName = `${queueSnapshot.prefix}${baseName}.jpg`;
     const destDir = config.BorderedPrintsFolder || 'Z:\\PixelsOrder\\Prints';
 
-    const flattenedFile: FileItem = {
-      id: `flat_${Date.now()}_${borderQueue.index}`,
-      FileName: candidateName,
-      FullPath: `${destDir}\\${candidateName}`,
-      Checked: true,
-      Cabin: borderQueue.cabinNum,
-      PreviewUrl: flattenedDataUrl,
-    };
+    try {
+      let savedFullPath = `${destDir}\\${candidateName}`;
+      let savedFileName = candidateName;
+      let itemPreviewUrl: string | undefined = flattenedDataUrl;
 
-    const nextFlattened = [...borderQueue.flattenedItems, flattenedFile];
-    const nextIdx = borderQueue.index + 1;
+      // On desktop, immediately persist each flattened JPEG to disk so multi-photo border jobs
+      // never buffer multi-MB Base64 arrays in React state or overload WebView2 postMessage IPC.
+      if (isNativeDesktop) {
+        setStatusMessage(
+          `Saving bordered photo ${queueSnapshot.index + 1}/${queueSnapshot.items.length}...`
+        );
+        const saved = await invokeNative<NativeSaveBorderedPhotoResponse>(
+          'saveBorderedPhoto',
+          {
+            fileName: candidateName,
+            dataUrl: flattenedDataUrl,
+          },
+          60000
+        );
+        if (saved?.fullPath) {
+          savedFullPath = saved.fullPath;
+          savedFileName = saved.fileName || candidateName;
+          itemPreviewUrl = saved.previewUrl || `${toNativePhotoUrl(saved.fullPath)}&v=${Date.now()}`;
+        }
+      }
 
-    if (nextIdx < borderQueue.items.length) {
-      setBorderQueue({
-        ...borderQueue,
-        index: nextIdx,
-        flattenedItems: nextFlattened,
-      });
-    } else {
-      setPreviewUrl(flattenedDataUrl);
-      setPreviewLabel(candidateName);
-      setBorderQueue(null);
-      finalizePrintDispatch({
-        itemsToPrint: nextFlattened,
-        printSize: borderQueue.printSize,
-        ticketPrintSize: '8x10',
-        orderType: borderQueue.orderType,
-        cabinNum: borderQueue.cabinNum,
-        qty: borderQueue.qty,
-        appendAuto4W: borderQueue.appendAuto4W,
-        isFlattenedBorder: true,
-        isCustomTemplate: borderQueue.isCustomTemplate,
-        selectedMachine: borderQueue.selectedMachine,
-      });
+      const flattenedFile: FileItem = {
+        id: `flat_${Date.now()}_${queueSnapshot.index}`,
+        FileName: savedFileName,
+        FullPath: savedFullPath,
+        Checked: true,
+        Cabin: queueSnapshot.cabinNum,
+        PreviewUrl: itemPreviewUrl,
+      };
+
+      const nextFlattened = [...queueSnapshot.flattenedItems, flattenedFile];
+      const nextIdx = queueSnapshot.index + 1;
+
+      if (nextIdx < queueSnapshot.items.length) {
+        setBorderQueue({
+          ...queueSnapshot,
+          index: nextIdx,
+          flattenedItems: nextFlattened,
+        });
+      } else {
+        setPreviewUrl(itemPreviewUrl || null);
+        setPreviewLabel(savedFileName);
+        setBorderQueue(null);
+        finalizePrintDispatch({
+          itemsToPrint: nextFlattened,
+          printSize: queueSnapshot.printSize,
+          ticketPrintSize: queueSnapshot.ticketPrintSize || '8x10',
+          orderType: queueSnapshot.orderType,
+          cabinNum: queueSnapshot.cabinNum,
+          qty: queueSnapshot.qty,
+          appendAuto4W: queueSnapshot.appendAuto4W,
+          isFlattenedBorder: true,
+          isCustomTemplate: queueSnapshot.isCustomTemplate,
+          selectedMachine: queueSnapshot.selectedMachine,
+        });
+      }
+    } catch (err) {
+      showAlert(
+        'Border Save Error',
+        err instanceof Error ? err.message : 'Unable to save flattened bordered photo.',
+        'error'
+      );
+    } finally {
+      borderApplyBusyRef.current = false;
     }
   };
 
@@ -2890,8 +2972,11 @@ export default function App() {
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
                       value={cabinNumber}
-                      onChange={(e) => setCabinNumber(e.target.value)}
+                      onKeyDown={handleCabinKeyDown}
+                      onChange={(e) => handleCabinInputChange(e.target.value)}
                       placeholder="ex. 1234"
                       className="w-[84px] h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7] shrink-0"
                       style={{
@@ -2921,14 +3006,21 @@ export default function App() {
                         −
                       </button>
                       <input
-                        type="number"
-                        min={1}
-                        max={99}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={2}
+                        aria-label="Print quantity"
                         value={printQty}
-                        onChange={(e) =>
-                          setPrintQty(Math.max(1, Math.min(99, Number(e.target.value) || 1)))
-                        }
-                        className="w-[34px] h-[30px] px-0.5 rounded-[6px] border text-[12.5px] font-mono font-bold text-center outline-none"
+                        onKeyDown={handleCabinKeyDown}
+                        onChange={(e) => {
+                          const digits = e.target.value.replace(/\D+/g, '');
+                          const parsed = parseInt(digits, 10);
+                          setPrintQty(
+                            Number.isFinite(parsed) ? Math.max(1, Math.min(99, parsed)) : 1
+                          );
+                        }}
+                        className="w-[34px] h-[30px] px-0 rounded-[6px] border text-[12.5px] font-mono tabular-nums font-bold text-center outline-none focus:ring-1 focus:ring-[#1884F7]"
                         style={{
                           backgroundColor: palette.secondaryBackground,
                           borderColor: palette.cardBorderColor,
@@ -3049,8 +3141,11 @@ export default function App() {
                 </label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   value={cabinNumber}
-                  onChange={(e) => setCabinNumber(e.target.value)}
+                  onKeyDown={handleCabinKeyDown}
+                  onChange={(e) => handleCabinInputChange(e.target.value)}
                   placeholder="ex. 1234"
                   className="w-[84px] h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7] shrink-0"
                   style={{
@@ -3129,8 +3224,11 @@ export default function App() {
                         </label>
                         <input
                           type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
                           value={cabinNumber}
-                          onChange={(e) => setCabinNumber(e.target.value)}
+                          onKeyDown={handleCabinKeyDown}
+                          onChange={(e) => handleCabinInputChange(e.target.value)}
                           placeholder="ex. 1234"
                           className="w-full min-w-0 h-[30px] px-2 rounded-[7px] border text-[12.5px] font-medium outline-none focus:ring-1 focus:ring-[#1884F7]"
                           style={{
@@ -3524,14 +3622,17 @@ export default function App() {
         onImportRawText={handleImportRawList}
       />
 
-      <OrderPhotoViewerModal
-        order={viewerOrder}
-        palette={palette}
-        resolvePreviewUrl={resolvePreviewUrlForPath}
-        onClose={() => setViewerOrder(null)}
-        onImportSelected={handleImportPhotosFromOrder}
-        onAlert={showAlert}
-      />
+      {viewerOrder && (
+        <OrderPhotoViewerModal
+          key={`${viewerOrder.OrderId}_${viewerOrder.Cabin}_${viewerOrder.FilePaths[0] || ''}`}
+          order={viewerOrder}
+          palette={palette}
+          resolvePreviewUrl={resolvePreviewUrlForPath}
+          onClose={() => setViewerOrder(null)}
+          onImportSelected={handleImportPhotosFromOrder}
+          onAlert={showAlert}
+        />
+      )}
 
       <BorderAdjustModal
         open={!!borderQueue && !!activeBorderPhoto}
@@ -3544,6 +3645,8 @@ export default function App() {
         borderUrl={borderQueue?.borderUrl || ''}
         borderPath={borderQueue?.borderPath}
         layoutMode={borderQueue?.layoutMode || 'single'}
+        customSlots={borderQueue?.customSlots}
+        paperSize={borderQueue?.ticketPrintSize}
         currentStepIndex={borderQueue?.index || 0}
         totalSteps={borderQueue?.items.length || 1}
         onApply={handleBorderApply}

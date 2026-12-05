@@ -9,13 +9,27 @@ export interface MediaSizeRule {
   Block2PrintName: string;
 }
 
-export type BorderLayoutMode = 'single' | 'dual-lr' | 'dual-tb' | 'quad' | 'dual-auto';
+export type BorderLayoutMode = 'single' | 'dual-lr' | 'dual-tb' | 'quad' | 'dual-auto' | 'custom';
+
+export type CustomBorderSlotShape = 'rect' | 'ellipse';
+
+export interface CustomBorderSlot {
+  id: string;
+  label: string;
+  shape: CustomBorderSlotShape;
+  x: number; // normalized 0..1 relative to border width
+  y: number; // normalized 0..1 relative to border height
+  w: number; // normalized 0..1 relative to border width
+  h: number; // normalized 0..1 relative to border height
+}
 
 export interface CustomTemplateRecord {
   Name: string;
   Path: string;
   IsDual: boolean;
   LayoutMode?: BorderLayoutMode;
+  PaperSize?: string;
+  Slots?: CustomBorderSlot[];
   ImageDataUrl?: string;
 }
 

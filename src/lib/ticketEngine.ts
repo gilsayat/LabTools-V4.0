@@ -12,9 +12,11 @@ export function appendPrintBlocksForItem(
   isFlattenedBorder: boolean
 ): void {
   if (isFlattenedBorder) {
+    const cleanBorderSize = (sizeName || '').trim() || '8x10';
+    const borderRule = getEffectiveRule(config, cleanBorderSize);
     lines.push(`Qty=${qty}`);
-    lines.push('Size=8x10');
-    lines.push('PrintName=8x10');
+    lines.push(`Size=${borderRule.Block1Size || cleanBorderSize}`);
+    lines.push(`PrintName=${borderRule.Block1PrintName || cleanBorderSize}`);
     lines.push(`Media=${mediaType}`);
     lines.push(`FilePath=${filePath}`);
     lines.push('');

@@ -79,7 +79,7 @@ namespace LabTools
     public static class MainForm
     {
         public const string Publisher = "Gil Sayat";
-        public const string AppTitle = "LabTools v4.2";
+        public const string AppTitle = "LabTools v4.3";
 
         public static readonly string[] DefaultMediaSizes = new string[]
         {
@@ -642,9 +642,14 @@ namespace LabTools
         {
             if (isFlattenedBorder)
             {
+                string cleanBorderSize = string.IsNullOrWhiteSpace(sizeName) ? "8x10" : sizeName.Trim();
+                MediaSizeRule borderRule = config.GetEffectiveRule(cleanBorderSize);
+                string resolvedSize = string.IsNullOrWhiteSpace(borderRule.Block1Size) ? cleanBorderSize : borderRule.Block1Size;
+                string resolvedPrintName = string.IsNullOrWhiteSpace(borderRule.Block1PrintName) ? resolvedSize : borderRule.Block1PrintName;
+
                 sb.AppendLine("Qty=" + qty);
-                sb.AppendLine("Size=8x10");
-                sb.AppendLine("PrintName=8x10");
+                sb.AppendLine("Size=" + resolvedSize);
+                sb.AppendLine("PrintName=" + resolvedPrintName);
                 sb.AppendLine("Media=" + mediaType);
                 sb.AppendLine("FilePath=" + filePath);
                 sb.AppendLine();

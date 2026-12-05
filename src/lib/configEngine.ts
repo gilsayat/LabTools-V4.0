@@ -1,6 +1,6 @@
 import { AppConfig, BorderLayoutMode, CustomTemplateRecord, MediaSizeRule, ThemePalette } from '../types';
 
-export const APP_TITLE = 'LabTools v4.2';
+export const APP_TITLE = 'LabTools v4.3';
 export const PUBLISHER = 'Gil Sayat';
 
 export const DEFAULT_MEDIA_SIZES: string[] = [
@@ -221,17 +221,41 @@ export function getThemePalette(isDark: boolean): ThemePalette {
 }
 
 export function resolveTemplateLayoutMode(
-  tpl?: Pick<CustomTemplateRecord, 'IsDual' | 'LayoutMode'> | null
+  tpl?: Pick<CustomTemplateRecord, 'IsDual' | 'LayoutMode' | 'Slots'> | null
 ): BorderLayoutMode {
+  if (tpl?.Slots && tpl.Slots.length > 0) {
+    return 'custom';
+  }
   const raw = (tpl?.LayoutMode || '').trim().toLowerCase();
-  if (raw === 'single' || raw === 'dual-lr' || raw === 'dual-tb' || raw === 'quad' || raw === 'dual-auto') {
+  if (
+    raw === 'single' ||
+    raw === 'dual-lr' ||
+    raw === 'dual-tb' ||
+    raw === 'quad' ||
+    raw === 'dual-auto' ||
+    raw === 'custom'
+  ) {
     return raw;
   }
   return tpl?.IsDual ? 'dual-auto' : 'single';
 }
 
-export function getBorderLayoutLabel(mode: BorderLayoutMode): string {
+export function resolveTemplatePaperSize(
+  tpl?: Pick<CustomTemplateRecord, 'PaperSize'> | null
+): string {
+  const clean = (tpl?.PaperSize || '').trim();
+  return clean || '8x10';
+}
+
+export function getBorderLayoutLabel(
+  mode: BorderLayoutMode,
+  slotCount?: number
+): string {
   switch (mode) {
+    case 'custom':
+      return slotCount && slotCount > 0
+        ? `Custom (${slotCount} ${slotCount === 1 ? 'Zone' : 'Zones'})`
+        : 'Custom Zones';
     case 'dual-lr':
       return '2-Photo L/R';
     case 'dual-tb':

@@ -1,4 +1,4 @@
-name: Build LabTools v4.2 Portable Windows EXE
+name: Build LabTools v4.3 Portable Windows EXE
 
 on:
   push:
@@ -41,13 +41,13 @@ jobs:
           dotnet build desktop-app/LabTools.csproj -c Release -p:PlatformTarget=x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path "release-portable" | Out-Null
-          $builtExe = Get-ChildItem -Path "desktop-app/bin" -Recurse -Filter "LabTools-v4.2-Portable.exe" | Select-Object -First 1
+          $builtExe = Get-ChildItem -Path "desktop-app/bin" -Recurse -Filter "LabTools-v4.3-Portable.exe" | Select-Object -First 1
           if (-not $builtExe) {
-            Write-Error "LabTools-v4.2-Portable.exe not found after build!"
+            Write-Error "LabTools-v4.3-Portable.exe not found after build!"
             exit 1
           }
-          Copy-Item -Path $builtExe.FullName -Destination "release-portable/LabTools-v4.2-Portable.exe" -Force
-          $exe = Get-Item "release-portable/LabTools-v4.2-Portable.exe"
+          Copy-Item -Path $builtExe.FullName -Destination "release-portable/LabTools-v4.3-Portable.exe" -Force
+          $exe = Get-Item "release-portable/LabTools-v4.3-Portable.exe"
           $mb = [math]::Round($exe.Length / 1MB, 2)
           Write-Host "Built ultra-compact single-file portable EXE: $($exe.Name) ($mb MB)"
           if ($exe.Length -gt 20MB) {
@@ -59,5 +59,5 @@ jobs:
       - name: Upload Single-File Portable EXE Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LabTools-v4.2-Portable-Win64
-          path: release-portable/LabTools-v4.2-Portable.exe
+          name: LabTools-v4.3-Portable-Win64
+          path: release-portable/LabTools-v4.3-Portable.exe

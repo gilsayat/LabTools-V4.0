@@ -12,6 +12,16 @@ interface OrderPhotoViewerModalProps {
   onAlert: (title: string, message: string, variant?: 'info' | 'warning' | 'error') => void;
 }
 
+function buildInitialCheckedMap(order: CabinOrderInfo | null): Record<string, boolean> {
+  const nextMap: Record<string, boolean> = {};
+  if (order) {
+    for (const p of order.FilePaths) {
+      nextMap[p] = true;
+    }
+  }
+  return nextMap;
+}
+
 export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
   order,
   palette,
@@ -20,29 +30,50 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
   onImportSelected,
   onAlert,
 }) => {
-  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
-  const [activePath, setActivePath] = useState<string>('');
-  const [previewError, setPreviewError] = useState<boolean>(false);
+  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>(() =>
+    buildInitialCheckedMap(order)
+  );
+  const [activePath, setActivePath] = useState<string>(() => order?.FilePaths[0] || '');
+  const [previewErrorUrl, setPreviewErrorUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (order) {
-      const nextMap: Record<string, boolean> = {};
-      order.FilePaths.forEach((p) => {
-        nextMap[p] = true;
-      });
-      setCheckedMap(nextMap);
-      setActivePath(order.FilePaths[0] || '');
-      setPreviewError(false);
-    }
+    if (!order) return;
+    setCheckedMap(buildInitialCheckedMap(order));
+    setActivePath(order.FilePaths[0] || '');
+    setPreviewErrorUrl(null);
   }, [order]);
 
-  const activePreviewUrl = order && activePath ? resolvePreviewUrl(activePath, order.Cabin) : undefined;
-
+  // Silently preload sibling photos of this order into browser/WebView2 memory cache for instant switching
   useEffect(() => {
-    setPreviewError(false);
-  }, [activePreviewUrl]);
+    if (!order || order.FilePaths.length <= 1) return;
+    const preloaded: HTMLImageElement[] = [];
+    for (const filePath of order.FilePaths) {
+      const url = resolvePreviewUrl(filePath, order.Cabin);
+      if (!url) continue;
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+      preloaded.push(img);
+    }
+    return () => {
+      for (const img of preloaded) {
+        img.src = '';
+      }
+    };
+  }, [order, resolvePreviewUrl]);
 
   if (!order) return null;
+
+  // Synchronous guard: never allow a path from a prior order to render even for a single frame
+  const safeActivePath =
+    activePath && order.FilePaths.includes(activePath)
+      ? activePath
+      : order.FilePaths[0] || '';
+
+  const activePreviewUrl = safeActivePath
+    ? resolvePreviewUrl(safeActivePath, order.Cabin)
+    : undefined;
+  const hasPreviewError = !!activePreviewUrl && previewErrorUrl === activePreviewUrl;
 
   const selectedPaths = order.FilePaths.filter((p) => checkedMap[p]);
 
@@ -102,11 +133,14 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
               >
                 {order.FilePaths.map((p) => {
                   const fileName = getFileNameFromPath(p);
-                  const isActive = activePath === p;
+                  const isActive = safeActivePath === p;
                   return (
                     <div
                       key={p}
-                      onClick={() => setActivePath(p)}
+                      onClick={() => {
+                        setActivePath(p);
+                        setPreviewErrorUrl(null);
+                      }}
                       className="px-3 py-1.5 flex items-center gap-2.5 cursor-pointer text-[12.5px]"
                       style={{
                         backgroundColor: isActive ? palette.accentBlue : 'transparent',
@@ -181,11 +215,14 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                 className="w-full h-[200px] rounded border bg-[#18191D] flex items-center justify-center overflow-hidden"
                 style={{ borderColor: palette.cardBorderColor }}
               >
-                {activePreviewUrl && !previewError ? (
+                {activePreviewUrl && !hasPreviewError ? (
                   <img
+                    key={activePreviewUrl}
                     src={activePreviewUrl}
-                    alt={getFileNameFromPath(activePath)}
-                    onError={() => setPreviewError(true)}
+                    alt={getFileNameFromPath(safeActivePath)}
+                    loading="eager"
+                    decoding="sync"
+                    onError={() => setPreviewErrorUrl(activePreviewUrl)}
                     className="w-full h-full object-contain"
                   />
                 ) : (
@@ -198,7 +235,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                 className="text-[11.5px] break-all"
                 style={{ color: palette.textSecondary }}
               >
-                {activePath ? getFileNameFromPath(activePath) : 'Click any photo to preview.'}
+                {safeActivePath ? getFileNameFromPath(safeActivePath) : 'Click any photo to preview.'}
               </div>
             </div>
           </div>

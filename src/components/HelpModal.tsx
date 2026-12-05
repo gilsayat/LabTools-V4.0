@@ -8,6 +8,7 @@ import {
   Printer,
   RefreshCw,
   Search,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { ThemePalette } from '../types';
@@ -40,7 +41,7 @@ const GUIDE_SECTIONS: {
     icon: <RefreshCw size={14} />,
     points: [
       'Open Settings / Folders to confirm your Master Sync Folder (ActiveVoyage.txt), production folders, and Machine A–D hotfolders.',
-      'Click Sync All Folders to publish shared network paths across all office PCs (v3.92 & v4.2 compatible) without overwriting each workstation’s local Machine, USB Drive, HybridShip, or Theme.',
+      'Click Sync All Folders to publish shared network paths across all office PCs (v3.92 – v4.3 compatible) without overwriting each workstation’s local Machine, USB Drive, HybridShip, or Theme.',
       'Update the active Cruise/Voyage code at the start of a cruise inside Voyage Order History (Ctrl+H) — every synced workstation updates automatically.',
     ],
   },
@@ -97,6 +98,34 @@ const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'Ctrl + H', action: 'Open Voyage Order History' },
   { keys: 'F1', action: 'Open this Operator Guide' },
   { keys: 'Esc', action: 'Close active dialog' },
+];
+
+const WHATS_NEW_V43: { label: string; detail: string }[] = [
+  {
+    label: 'Custom Border Zone & Paper Size Designer',
+    detail:
+      'Draw, drag, resize, and duplicate exact Rectangle or Circle/Oval photo cutouts over any border PNG with zero overlap, and assign the exact paper size (4x8, 5x7, 8x10, etc.) to print tickets.',
+  },
+  {
+    label: 'Instant History & Cabin Orders Preview',
+    detail:
+      'Fixed the brief previous-photo flash when opening or switching photos in History and Cabin Orders, with background preloading for instant photo switching.',
+  },
+  {
+    label: 'Reliable Search After Repeated Border Prints',
+    detail:
+      'Flattened borders now save per photo as you apply them with race-free search handling so search stays fast and responsive across back-to-back border jobs.',
+  },
+  {
+    label: 'Cleaner Print & Cabin Inputs',
+    detail:
+      'Removed redundant browser up/down arrows from the Qty box (centered count) and restricted all Cabin inputs (Print, USB/DL, Canvas) to numbers only.',
+  },
+  {
+    label: 'Break-Time Mini-Game Polish',
+    detail:
+      'Upgraded Feed Jarome with Mega Burp shockwaves, Soda HP refills, Cheat Day Fever shields, and full-window blurred overlay play.',
+  },
 ];
 
 export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) => {
@@ -159,6 +188,46 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
             Follow this step-by-step guide to configure voyage sync, search cabins and orders,
             dispatch prints and custom borders, copy digital orders to USB/DL, and post canvas orders smoothly on shift.
           </p>
+
+          {/* What's New in v4.3 Summary Card */}
+          <div
+            className="rounded-[10px] border p-3 space-y-1.5"
+            style={{
+              backgroundColor: palette.isDark
+                ? 'rgba(24, 132, 247, 0.08)'
+                : 'rgba(24, 132, 247, 0.05)',
+              borderColor: palette.isDark
+                ? 'rgba(115, 218, 255, 0.28)'
+                : 'rgba(0, 108, 163, 0.24)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className="flex items-center gap-1.5 text-[11.5px] font-bold uppercase tracking-[0.03em]"
+                style={{ color: palette.textAccentHeader }}
+              >
+                <Sparkles size={14} />
+                <span>What&apos;s New in v4.3</span>
+              </div>
+              <span
+                className="text-[10.5px] font-mono tabular-nums"
+                style={{ color: palette.textSecondary }}
+              >
+                Updated from v4.2
+              </span>
+            </div>
+            <ul
+              className="space-y-1 text-[11.5px] leading-snug list-disc pl-4"
+              style={{ color: palette.textPrimary }}
+            >
+              {WHATS_NEW_V43.map((item) => (
+                <li key={item.label} className="opacity-95">
+                  <strong className="font-semibold">{item.label}:</strong>{' '}
+                  <span style={{ color: palette.textSecondary }}>{item.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {GUIDE_SECTIONS.map((section) => (

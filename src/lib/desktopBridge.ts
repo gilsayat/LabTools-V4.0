@@ -114,14 +114,24 @@ export function invokeNative<T = unknown>(
       timer,
     });
 
-    wv.postMessage(
-      JSON.stringify({
-        type: 'rpc',
-        id,
-        action,
-        payload: payload ?? null,
-      })
-    );
+    try {
+      wv.postMessage(
+        JSON.stringify({
+          type: 'rpc',
+          id,
+          action,
+          payload: payload ?? null,
+        })
+      );
+    } catch (err) {
+      pendingCalls.delete(id);
+      window.clearTimeout(timer);
+      reject(
+        err instanceof Error
+          ? err
+          : new Error(`Failed to send native message for action: ${action}`)
+      );
+    }
   });
 }
 

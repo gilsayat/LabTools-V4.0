@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, FolderOpen, Minus, Plus, RotateCcw, X } from 'lucide-react';
-import { BorderLayoutMode, ThemePalette } from '../types';
+import { BorderLayoutMode, CustomBorderSlot, CustomBorderSlotShape, ThemePalette } from '../types';
 
 interface PhotoSlotState {
   label: string;
   shortLabel: string;
+  shape: CustomBorderSlotShape;
   zoom: number;
   initialZoom: number;
   panX: number;
@@ -23,6 +24,8 @@ interface BorderAdjustModalProps {
   borderUrl: string;
   borderPath?: string;
   layoutMode: BorderLayoutMode;
+  customSlots?: CustomBorderSlot[];
+  paperSize?: string;
   currentStepIndex: number;
   totalSteps: number;
   onApply: (flattenedDataUrl: string) => void;
@@ -42,16 +45,75 @@ function formatZoomPercent(pct: number): string {
   return Number.isInteger(pct) ? `${pct}%` : `${pct.toFixed(1)}%`;
 }
 
+function traceSlotPath(
+  ctx: CanvasRenderingContext2D,
+  slot: PhotoSlotState,
+  inset = 0
+): void {
+  const x = slot.clipX + inset;
+  const y = slot.clipY + inset;
+  const w = Math.max(1, slot.clipW - inset * 2);
+  const h = Math.max(1, slot.clipH - inset * 2);
+  ctx.beginPath();
+  if (slot.shape === 'ellipse') {
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+}
+
+function isPointInsideSlot(slot: PhotoSlotState, x: number, y: number): boolean {
+  if (slot.shape === 'ellipse') {
+    const rx = Math.max(1, slot.clipW / 2);
+    const ry = Math.max(1, slot.clipH / 2);
+    const dx = (x - (slot.clipX + rx)) / rx;
+    const dy = (y - (slot.clipY + ry)) / ry;
+    return dx * dx + dy * dy <= 1;
+  }
+  return (
+    x >= slot.clipX &&
+    x <= slot.clipX + slot.clipW &&
+    y >= slot.clipY &&
+    y <= slot.clipY + slot.clipH
+  );
+}
+
 function buildSlotsForLayout(
   layoutMode: BorderLayoutMode,
   borderW: number,
-  borderH: number
+  borderH: number,
+  customSlots?: CustomBorderSlot[]
 ): PhotoSlotState[] {
-  const effectiveMode: Exclude<BorderLayoutMode, 'dual-auto'> =
+  if (customSlots && customSlots.length > 0) {
+    return customSlots.map((s, idx) => {
+      const x = Math.max(0, Math.min(0.97, Number(s.x) || 0));
+      const y = Math.max(0, Math.min(0.97, Number(s.y) || 0));
+      const w = Math.max(0.03, Math.min(1 - x, Number(s.w) || 0.25));
+      const h = Math.max(0.03, Math.min(1 - y, Number(s.h) || 0.25));
+      const label = (s.label || `Slot ${idx + 1}`).trim();
+      return {
+        label,
+        shortLabel: label.length <= 8 ? label : `${idx + 1}`,
+        shape: s.shape === 'ellipse' ? 'ellipse' : 'rect',
+        zoom: 1,
+        initialZoom: 1,
+        panX: 0,
+        panY: 0,
+        clipX: x * borderW,
+        clipY: y * borderH,
+        clipW: w * borderW,
+        clipH: h * borderH,
+      };
+    });
+  }
+
+  const effectiveMode: Exclude<BorderLayoutMode, 'dual-auto' | 'custom'> =
     layoutMode === 'dual-auto'
       ? borderW > borderH
         ? 'dual-lr'
         : 'dual-tb'
+      : layoutMode === 'custom'
+      ? 'single'
       : layoutMode;
 
   if (effectiveMode === 'dual-lr') {
@@ -60,6 +122,7 @@ function buildSlotsForLayout(
       {
         label: 'Left',
         shortLabel: 'Left',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -72,6 +135,7 @@ function buildSlotsForLayout(
       {
         label: 'Right',
         shortLabel: 'Right',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -90,6 +154,7 @@ function buildSlotsForLayout(
       {
         label: 'Top',
         shortLabel: 'Top',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -102,6 +167,7 @@ function buildSlotsForLayout(
       {
         label: 'Bottom',
         shortLabel: 'Bottom',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -121,6 +187,7 @@ function buildSlotsForLayout(
       {
         label: 'Top-Left',
         shortLabel: 'TL',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -133,6 +200,7 @@ function buildSlotsForLayout(
       {
         label: 'Top-Right',
         shortLabel: 'TR',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -145,6 +213,7 @@ function buildSlotsForLayout(
       {
         label: 'Bottom-Left',
         shortLabel: 'BL',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -157,6 +226,7 @@ function buildSlotsForLayout(
       {
         label: 'Bottom-Right',
         shortLabel: 'BR',
+        shape: 'rect',
         zoom: 1,
         initialZoom: 1,
         panX: 0,
@@ -173,6 +243,7 @@ function buildSlotsForLayout(
     {
       label: 'Photo',
       shortLabel: '1',
+      shape: 'rect',
       zoom: 1,
       initialZoom: 1,
       panX: 0,
@@ -193,6 +264,8 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
   borderUrl,
   borderPath,
   layoutMode,
+  customSlots,
+  paperSize,
   currentStepIndex,
   totalSteps,
   onApply,
@@ -254,8 +327,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
     for (let i = 0; i < slotsRef.current.length; i++) {
       const p = slotsRef.current[i];
       ctx.save();
-      ctx.beginPath();
-      ctx.rect(p.clipX, p.clipY, p.clipW, p.clipH);
+      traceSlotPath(ctx, p, 0);
       ctx.clip();
 
       const photoW = pW * p.zoom;
@@ -269,32 +341,35 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
 
     ctx.drawImage(borderImg, 0, 0, bW, bH);
 
-    // Subtle divider & active slot highlight when layout has multiple slots
-    if (slotsRef.current.length > 1) {
+    // Subtle divider & active slot contour highlight (supports rect & circle/oval zones)
+    const showSlotContours =
+      slotsRef.current.length > 1 ||
+      (slotsRef.current.length === 1 &&
+        (slotsRef.current[0].shape === 'ellipse' ||
+          slotsRef.current[0].clipW < bW - 2 ||
+          slotsRef.current[0].clipH < bH - 2));
+
+    if (showSlotContours) {
       const curIdx = activeIndexRef.current;
       for (let i = 0; i < slotsRef.current.length; i++) {
         if (i === curIdx) continue;
         const s = slotsRef.current[i];
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.save();
+        traceSlotPath(ctx, s, 1 / uiScale);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
         ctx.lineWidth = 2 / uiScale;
-        ctx.strokeRect(
-          s.clipX + 1 / uiScale,
-          s.clipY + 1 / uiScale,
-          s.clipW - 2 / uiScale,
-          s.clipH - 2 / uiScale
-        );
+        ctx.stroke();
+        ctx.restore();
       }
 
       const active = slotsRef.current[curIdx];
       if (active) {
-        ctx.strokeStyle = 'rgba(24, 132, 247, 0.92)';
-        ctx.lineWidth = 5 / uiScale;
-        ctx.strokeRect(
-          active.clipX + 2.5 / uiScale,
-          active.clipY + 2.5 / uiScale,
-          active.clipW - 5 / uiScale,
-          active.clipH - 5 / uiScale
-        );
+        ctx.save();
+        traceSlotPath(ctx, active, 2 / uiScale);
+        ctx.strokeStyle = 'rgba(24, 132, 247, 0.94)';
+        ctx.lineWidth = 4 / uiScale;
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -379,8 +454,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
     const uiScale = Math.min(CANVAS_W / bW, CANVAS_H / bH);
     for (const p of slotsRef.current) {
       ctx.save();
-      ctx.beginPath();
-      ctx.rect(p.clipX, p.clipY, p.clipW, p.clipH);
+      traceSlotPath(ctx, p, 0);
       ctx.clip();
 
       const photoW = pW * p.zoom;
@@ -393,7 +467,11 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
     }
 
     ctx.drawImage(borderImg, 0, 0, bW, bH);
-    onApply(out.toDataURL('image/jpeg', 0.95));
+    const flattenedUrl = out.toDataURL('image/jpeg', 0.95);
+    // Immediately release backing bitmap memory so back-to-back border jobs stay lean
+    out.width = 0;
+    out.height = 0;
+    onApply(flattenedUrl);
   }, [onApply]);
 
   // Load Photo & Border PNG
@@ -422,7 +500,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
       const pW = pImg.naturalWidth || pImg.width;
       const pH = pImg.naturalHeight || pImg.height;
 
-      const slots = buildSlotsForLayout(layoutMode, bW, bH);
+      const slots = buildSlotsForLayout(layoutMode, bW, bH, customSlots);
       for (const s of slots) {
         const rX = s.clipW / Math.max(1, pW);
         const rY = s.clipH / Math.max(1, pH);
@@ -458,7 +536,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, photoUrl, borderUrl, borderPath, photoFileName, layoutMode]);
+  }, [open, photoUrl, borderUrl, borderPath, photoFileName, layoutMode, customSlots]);
 
   useEffect(() => {
     if (ready) drawCanvas();
@@ -588,7 +666,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
         return;
       }
 
-      if (slotsRef.current.length > 1 && ['1', '2', '3', '4'].includes(e.key)) {
+      if (slotsRef.current.length > 1 && /^[1-9]$/.test(e.key)) {
         const target = Number(e.key) - 1;
         if (target < slotsRef.current.length) {
           e.preventDefault();
@@ -653,12 +731,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
 
     for (let i = 0; i < slotsRef.current.length; i++) {
       const s = slotsRef.current[i];
-      if (
-        clickX >= s.clipX &&
-        clickX <= s.clipX + s.clipW &&
-        clickY >= s.clipY &&
-        clickY <= s.clipY + s.clipH
-      ) {
+      if (isPointInsideSlot(s, clickX, clickY)) {
         selectSlot(i);
         break;
       }
@@ -699,10 +772,18 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
             <h3 className="text-[13.5px] font-bold truncate">
               Adjust Photo Border - {photoFileName} ({currentStepIndex + 1} of {totalSteps})
             </h3>
+            {paperSize && (
+              <span
+                className="text-[11px] font-mono font-bold shrink-0"
+                style={{ color: palette.textAccentHeader }}
+              >
+                {paperSize}
+              </span>
+            )}
             {borderPath && (
               <span
                 title={borderPath}
-                className="text-[11px] font-mono truncate max-w-[260px] hidden sm:inline"
+                className="text-[11px] font-mono truncate max-w-[240px] hidden sm:inline"
                 style={{ color: palette.textSecondary }}
               >
                 {borderPath.split(/[\\/]/).pop()}
@@ -734,7 +815,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
                   const isSelected = idx === activeIndex;
                   return (
                     <button
-                      key={s.label}
+                      key={`${s.label}_${idx}`}
                       type="button"
                       onClick={(e) => {
                         e.currentTarget.blur();
@@ -916,7 +997,7 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
             Drag / Arrows: Move (1px) • Scroll / +/-: Zoom (1%) • Alt: 0.5x Fine • Shift: Fast
           </span>
           <span>
-            {hasMultipleSlots ? 'Tab / 1–4: Switch Slot • ' : ''}0: Reset • Enter: Apply • Esc: Cancel
+            {hasMultipleSlots ? `Tab / 1–${Math.min(9, slotLabels.length)}: Switch Slot • ` : ''}0: Reset • Enter: Apply • Esc: Cancel
           </span>
         </div>
       </div>

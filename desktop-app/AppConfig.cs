@@ -20,12 +20,38 @@ namespace LabTools
         public string Block2PrintName { get; set; } = "";
     }
 
+    public class CustomBorderSlot
+    {
+        [JsonPropertyName("id")]
+        public string Id { get; set; } = "";
+
+        [JsonPropertyName("label")]
+        public string Label { get; set; } = "";
+
+        [JsonPropertyName("shape")]
+        public string Shape { get; set; } = "rect"; // "rect" | "ellipse"
+
+        [JsonPropertyName("x")]
+        public double X { get; set; } = 0;
+
+        [JsonPropertyName("y")]
+        public double Y { get; set; } = 0;
+
+        [JsonPropertyName("w")]
+        public double W { get; set; } = 1;
+
+        [JsonPropertyName("h")]
+        public double H { get; set; } = 1;
+    }
+
     public class CustomTemplateRecord
     {
         public string Name { get; set; } = "";
         public string Path { get; set; } = "";
         public bool IsDual { get; set; } = false;
-        public string LayoutMode { get; set; } = ""; // "", "single", "dual-lr", "dual-tb", "quad"
+        public string LayoutMode { get; set; } = ""; // "", "single", "dual-lr", "dual-tb", "quad", "custom"
+        public string PaperSize { get; set; } = "8x10";
+        public List<CustomBorderSlot>? Slots { get; set; }
     }
 
     public class PcWorkstationProfile

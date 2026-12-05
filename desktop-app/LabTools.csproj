@@ -8,14 +8,14 @@
     <Prefer32Bit>false</Prefer32Bit>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>LabTools-v4.2-Portable</AssemblyName>
+    <AssemblyName>LabTools-v4.3-Portable</AssemblyName>
     <RootNamespace>LabTools</RootNamespace>
     <StartupObject>LabTools.Program</StartupObject>
-    <Product>LabTools v4.2</Product>
+    <Product>LabTools v4.3</Product>
     <Company>Gil Sayat</Company>
     <Authors>Gil Sayat</Authors>
-    <Version>4.2.0</Version>
-    <FileVersion>4.2.0.0</FileVersion>
+    <Version>4.3.0</Version>
+    <FileVersion>4.3.0.0</FileVersion>
     <ApplicationIcon>..\public\labtools_icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
