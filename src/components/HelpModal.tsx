@@ -104,12 +104,12 @@ const WHATS_NEW_V43: { label: string; detail: string }[] = [
   {
     label: 'Custom Border Zones & Paper Size',
     detail:
-      'Draw exact Rectangle or Circle/Oval photo cutouts over any border PNG and assign the print paper size directly.',
+      'Draw exact Rectangle or Circle/Oval photo cutouts over any border PNG and set the print paper size directly.',
   },
   {
-    label: 'Duplicate Photo & Order Protection',
+    label: 'Duplicate Photo & Order Filtering',
     detail:
-      'Removes duplicate photo filenames everywhere (Printed first) and auto-isolates duplicate order .txt files into a Duplicates folder on Order ID search.',
+      'Removes duplicate photo filenames everywhere (Printed first) and collapses duplicate orders read-only in memory, keeping the lower Order ID without touching .txt files.',
   },
   {
     label: 'Faster, Smoother Photo & File I/O',
@@ -119,7 +119,7 @@ const WHATS_NEW_V43: { label: string; detail: string }[] = [
   {
     label: 'Cleaner Inputs & Stability Fixes',
     detail:
-      'Centered Qty box, numbers-only Cabin fields, reliable post-print search, and general bug and error fixes.',
+      'Centered Qty box, numbers-only Cabin fields, reliable post-print search, double-click guards, and general bug fixes.',
   },
 ];
 

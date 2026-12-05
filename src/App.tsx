@@ -191,6 +191,48 @@ function mergeFileItemsByFileName(
   return { merged, addedCount };
 }
 
+function compareOrderIdsAsc(a: string, b: string): number {
+  const left = (a || '').trim();
+  const right = (b || '').trim();
+  if (/^\d+$/.test(left) && /^\d+$/.test(right)) {
+    const diff = Number(left) - Number(right);
+    if (diff !== 0) return diff;
+  }
+  return left.localeCompare(right, undefined, { sensitivity: 'base' });
+}
+
+function buildOrderPhotoSetSignature(filePaths: string[]): string {
+  const uniqueNames = new Set<string>();
+  for (const fp of filePaths) {
+    const name = getFileNameFromPath(fp).trim();
+    if (!name || name.toLowerCase().includes('copyright release')) continue;
+    uniqueNames.add(name.toLowerCase());
+  }
+  if (uniqueNames.size === 0) return '';
+  return Array.from(uniqueNames).sort().join('|');
+}
+
+function deduplicateOrdersKeepLowestId(orders: CabinOrderInfo[]): CabinOrderInfo[] {
+  const winnersBySig = new Map<string, CabinOrderInfo>();
+  const unkeyed: CabinOrderInfo[] = [];
+
+  for (const order of orders) {
+    const sig = buildOrderPhotoSetSignature(order.FilePaths ?? []);
+    if (!sig) {
+      unkeyed.push(order);
+      continue;
+    }
+    const existing = winnersBySig.get(sig);
+    if (!existing || compareOrderIdsAsc(order.OrderId, existing.OrderId) < 0) {
+      winnersBySig.set(sig, order);
+    }
+  }
+
+  return [...Array.from(winnersBySig.values()), ...unkeyed].sort((a, b) =>
+    compareOrderIdsAsc(b.OrderId, a.OrderId)
+  );
+}
+
 interface NativeInitResponse {
   config: AppConfig;
   nextCanvasNumber: number;
@@ -950,6 +992,29 @@ export default function App() {
             };
           });
         }
+
+        // Read-only duplicate order check in memory: if another order has the exact same photo set
+        // with a lower Order ID number (e.g. 1111113 vs 1111114), display the lower Order ID.
+        if (matchedItems.length > 0) {
+          const targetSig = buildOrderPhotoSetSignature(matchedItems.map((m) => m.FullPath));
+          if (targetSig) {
+            for (const cand of searchIndexes.processedOrderById.values()) {
+              if (compareOrderIdsAsc(cand.OrderId, matchedOrderId) >= 0) continue;
+              if (buildOrderPhotoSetSignature(cand.FilePaths) === targetSig) {
+                matchedOrderId = cand.OrderId;
+              }
+            }
+            for (const cand of searchIndexes.historyOrderById.values()) {
+              if (compareOrderIdsAsc(cand.OrderId, matchedOrderId) >= 0) continue;
+              const candFiles = cand.FilesRaw.split(' | ')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              if (buildOrderPhotoSetSignature(candFiles) === targetSig) {
+                matchedOrderId = cand.OrderId;
+              }
+            }
+          }
+        }
       }
       // 3. Exact Photo Tokens or Filename Substring Search — unchanged logic, indexed fast path
       else {
@@ -1288,7 +1353,8 @@ export default function App() {
           }
       >('checkOrders', { cabin: targetCabin })
         .then((res) => {
-          const list = Array.isArray(res) ? res : (res?.orders ?? []);
+          const rawList = Array.isArray(res) ? res : (res?.orders ?? []);
+          const list = deduplicateOrdersKeepLowestId(rawList);
           const nativeStatus = !Array.isArray(res) ? res?.statusMessage : undefined;
           setCabinOrders(list);
           setCabinOrdersTitle(`CABIN ${targetCabin} ORDERS (${list.length})`);
@@ -1296,7 +1362,7 @@ export default function App() {
           if (list.length > 0) {
             setCabinNumber(targetCabin);
             setStatusMessage(
-              nativeStatus ||
+              (list.length === rawList.length ? nativeStatus : undefined) ||
                 `Found ${list.length} order(s) for Cabin ${targetCabin}. Double-click an order to view photos.`
             );
           } else {
@@ -1353,15 +1419,15 @@ export default function App() {
       }
     }
 
-    matched.sort((a, b) => b.OrderId.localeCompare(a.OrderId));
-    setCabinOrders(matched);
-    setCabinOrdersTitle(`CABIN ${targetCabin} ORDERS (${matched.length})`);
-    setSelectedCabinOrderId(matched[0]?.OrderId ?? null);
+    const deduped = deduplicateOrdersKeepLowestId(matched);
+    setCabinOrders(deduped);
+    setCabinOrdersTitle(`CABIN ${targetCabin} ORDERS (${deduped.length})`);
+    setSelectedCabinOrderId(deduped[0]?.OrderId ?? null);
 
-    if (matched.length > 0) {
+    if (deduped.length > 0) {
       setCabinNumber(targetCabin);
       setStatusMessage(
-        `Found ${matched.length} order(s) for Cabin ${targetCabin}. Double-click an order to view photos.`
+        `Found ${deduped.length} order(s) for Cabin ${targetCabin}. Double-click an order to view photos.`
       );
     } else {
       setStatusMessage(

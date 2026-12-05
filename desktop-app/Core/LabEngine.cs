@@ -728,7 +728,6 @@ namespace LabTools
                 name.Equals("Prints", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("Printshop", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("Done", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("Duplicates", StringComparison.OrdinalIgnoreCase) ||
                 name.StartsWith("$", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
@@ -780,19 +779,87 @@ namespace LabTools
             return photoNames;
         }
 
-        public static List<string> IsolateDuplicateOrderFiles(
+        public static int CompareOrderIdsAscending(string? a, string? b)
+        {
+            string left = (a ?? string.Empty).Trim();
+            string right = (b ?? string.Empty).Trim();
+            if (long.TryParse(left, NumberStyles.Integer, CultureInfo.InvariantCulture, out long leftNum) &&
+                long.TryParse(right, NumberStyles.Integer, CultureInfo.InvariantCulture, out long rightNum))
+            {
+                int cmp = leftNum.CompareTo(rightNum);
+                if (cmp != 0) return cmp;
+            }
+            return StringComparer.OrdinalIgnoreCase.Compare(left, right);
+        }
+
+        public static string BuildOrderPhotoSetSignature(IEnumerable<string>? filePaths)
+        {
+            if (filePaths == null) return string.Empty;
+            var uniqueNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string fp in filePaths)
+            {
+                if (string.IsNullOrWhiteSpace(fp)) continue;
+                string fName = Path.GetFileName(fp.Trim());
+                if (!string.IsNullOrEmpty(fName) && fName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    uniqueNames.Add(fName.ToLowerInvariant());
+                }
+            }
+            if (uniqueNames.Count == 0) return string.Empty;
+            var sorted = uniqueNames.OrderBy(n => n, StringComparer.Ordinal);
+            return string.Join("|", sorted);
+        }
+
+        /// <summary>
+        /// Collapses duplicate orders that have the exact same non-empty photo set in memory,
+        /// keeping the order with the lowest Order ID number (e.g. 1111113 over 1111114).
+        /// Never modifies or moves any .txt files on disk.
+        /// </summary>
+        public static List<CabinOrderInfo> DeduplicateOrdersByPhotoSetKeepLowestId(IEnumerable<CabinOrderInfo> orders)
+        {
+            var winnersBySignature = new Dictionary<string, CabinOrderInfo>(StringComparer.Ordinal);
+            var unkeyed = new List<CabinOrderInfo>();
+
+            foreach (var order in orders)
+            {
+                if (order == null) continue;
+                string signature = BuildOrderPhotoSetSignature(order.FilePaths);
+                if (string.IsNullOrEmpty(signature))
+                {
+                    unkeyed.Add(order);
+                    continue;
+                }
+
+                if (!winnersBySignature.TryGetValue(signature, out CabinOrderInfo? existing) ||
+                    CompareOrderIdsAscending(order.OrderId, existing.OrderId) < 0)
+                {
+                    winnersBySignature[signature] = order;
+                }
+            }
+
+            var result = new List<CabinOrderInfo>(winnersBySignature.Count + unkeyed.Count);
+            result.AddRange(winnersBySignature.Values);
+            result.AddRange(unkeyed);
+            result.Sort((a, b) => CompareOrderIdsAscending(b.OrderId, a.OrderId));
+            return result;
+        }
+
+        /// <summary>
+        /// Strictly read-only scan of ordersDir to check if an order with a lower Order ID number
+        /// contains the exact same photo filename set. Never creates folders or modifies/moves .txt files.
+        /// </summary>
+        public static string FindLowestMatchingOrderIdReadOnly(
             string ordersDir,
-            string currentOrderId,
+            string currentBestOrderId,
             string? currentOrderSourcePath,
             HashSet<string> targetPhotos,
             DateTime? cruiseCutoff,
             CancellationToken token)
         {
-            var isolatedPaths = new List<string>();
+            string bestOrderId = currentBestOrderId;
             if (targetPhotos.Count == 0 || string.IsNullOrWhiteSpace(ordersDir) || !Directory.Exists(ordersDir))
-                return isolatedPaths;
+                return bestOrderId;
 
-            string duplicatesDir = Path.Combine(ordersDir, "Duplicates");
             var pendingDirs = new Stack<DirectoryInfo>();
             var visitedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             pendingDirs.Push(new DirectoryInfo(ordersDir));
@@ -829,8 +896,13 @@ namespace LabTools
 
                             string candidateOrderId = Path.GetFileNameWithoutExtension(txtPath).Trim();
                             if (string.IsNullOrEmpty(candidateOrderId) ||
-                                candidateOrderId.Equals(currentOrderId, StringComparison.OrdinalIgnoreCase) ||
                                 !OrderSearchRegex.IsMatch(candidateOrderId))
+                            {
+                                continue;
+                            }
+
+                            // Only inspect candidates with a strictly lower Order ID number
+                            if (CompareOrderIdsAscending(candidateOrderId, bestOrderId) >= 0)
                             {
                                 continue;
                             }
@@ -843,21 +915,7 @@ namespace LabTools
                             var otherPhotos = ExtractOrderPhotoFileNames(content);
                             if (otherPhotos.Count == targetPhotos.Count && otherPhotos.SetEquals(targetPhotos))
                             {
-                                try
-                                {
-                                    Directory.CreateDirectory(duplicatesDir);
-                                    string destName = Path.GetFileName(txtPath);
-                                    string destPath = Path.Combine(duplicatesDir, destName);
-                                    if (File.Exists(destPath))
-                                    {
-                                        string stem = Path.GetFileNameWithoutExtension(destName);
-                                        string ext = Path.GetExtension(destName);
-                                        destPath = Path.Combine(duplicatesDir, $"{stem}_{DateTime.Now:HHmmssfff}{ext}");
-                                    }
-                                    File.Move(txtPath, destPath);
-                                    isolatedPaths.Add(txtPath);
-                                }
-                                catch { }
+                                bestOrderId = candidateOrderId;
                             }
                         }
                     }
@@ -897,7 +955,7 @@ namespace LabTools
                 }
             }
 
-            return isolatedPaths;
+            return bestOrderId;
         }
 
         public static CabinOrderInfo ParseOrderFileContent(string filePath, string orderId, string cabin, string fullText, string printedDir)

@@ -1373,7 +1373,7 @@ namespace LabTools
             string? foundCabin = null;
             string? foundSize = null;
             bool isOrder = false;
-            int isolatedDuplicateOrders = 0;
+            string canonicalOrderId = queryWithoutExt;
 
             try
             {
@@ -1409,24 +1409,25 @@ namespace LabTools
                     {
                         foundCabin = orderHit.Cabin;
                         foundSize = string.IsNullOrWhiteSpace(orderHit.PrintSize) ? null : orderHit.PrintSize;
+                        canonicalOrderId = !string.IsNullOrWhiteSpace(orderHit.OrderId) ? orderHit.OrderId : queryWithoutExt;
 
                         var targetPhotos = new HashSet<string>(
                             orderHit.FilePaths
                                 .Select(fp => Path.GetFileName(fp).Trim())
-                                .Where(fn => !string.IsNullOrEmpty(fn)),
+                                .Where(fn => !string.IsNullOrEmpty(fn) && fn.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0),
                             StringComparer.OrdinalIgnoreCase
                         );
                         if (targetPhotos.Count > 0 && !token.IsCancellationRequested)
                         {
-                            isolatedDuplicateOrders = IsolateDuplicateOrdersForSearch(
-                                queryWithoutExt,
-                                orderHit.SourcePath,
+                            canonicalOrderId = ResolveLowestDuplicateOrderIdReadOnly(
+                                orderHit,
+                                canonicalOrderId,
                                 targetPhotos,
                                 token
                             );
                         }
 
-                        matchedPaths.AddRange(orderHit.FilePaths.Where(File.Exists));
+                        matchedPaths.AddRange(orderHit.FilePaths.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase));
                     }
                 }
                 // 3. Exact photo tokens or filename substring
@@ -1503,16 +1504,10 @@ namespace LabTools
                 })
                 .ToList();
 
-            string dupOrderNote = isolatedDuplicateOrders > 0
-                ? (isolatedDuplicateOrders == 1
-                    ? " (Isolated 1 duplicate order)"
-                    : $" (Isolated {isolatedDuplicateOrders} duplicate orders)")
-                : "";
-
             string statusMsg = isOrder
                 ? (uniqueFiles.Count > 0
-                    ? $"Found Order {queryWithoutExt} with {uniqueFiles.Count} photo(s) (ready to print){dupOrderNote}."
-                    : $"Order {queryWithoutExt} not found in current cruise ({_config.CurrentVoyage}) or photos not in {_config.PrintedFolder}{dupOrderNote}.")
+                    ? $"Found Order {canonicalOrderId} with {uniqueFiles.Count} photo(s) (ready to print)."
+                    : $"Order {canonicalOrderId} not found in current cruise ({_config.CurrentVoyage}) or photos not in {_config.PrintedFolder}.")
                 : $"Ready - Found {uniqueFiles.Count} matching files.";
 
             return new
@@ -1521,23 +1516,66 @@ namespace LabTools
                 cabin = foundCabin,
                 size = foundSize,
                 isOrder,
-                orderId = queryWithoutExt,
-                isolatedDuplicateOrders,
+                orderId = canonicalOrderId,
                 cancelled = false,
                 statusMessage = statusMsg
             };
         }
 
-        private int IsolateDuplicateOrdersForSearch(
+        /// <summary>
+        /// Strictly read-only duplicate order check: if another order in memory or ordersDir
+        /// contains the exact same set of photo filenames and has a lower Order ID number
+        /// (e.g. 1111113 vs 1111114), returns the lowest matching Order ID without modifying any files on disk.
+        /// </summary>
+        private string ResolveLowestDuplicateOrderIdReadOnly(
+            CabinOrderInfo orderHit,
             string currentOrderId,
-            string? currentOrderSourcePath,
             HashSet<string> targetPhotos,
             CancellationToken token)
         {
-            if (targetPhotos.Count == 0) return 0;
+            string bestOrderId = currentOrderId;
+            if (targetPhotos.Count == 0) return bestOrderId;
+
+            string targetSignature = LabEngine.BuildOrderPhotoSetSignature(targetPhotos);
+            if (string.IsNullOrEmpty(targetSignature)) return bestOrderId;
 
             string currentVoyage = LabEngine.GetNetworkVoyage(_config);
             DateTime? cutoff = LabEngine.GetCruiseCutoffDateTime(currentVoyage);
+
+            // 1. Check in-memory live incoming orders (instant)
+            foreach (var cand in _incomingOrdersById.Values)
+            {
+                if (token.IsCancellationRequested) return bestOrderId;
+                if (cand == null || string.IsNullOrWhiteSpace(cand.OrderId)) continue;
+                if (!LabEngine.OrderSearchRegex.IsMatch(cand.OrderId.Trim())) continue;
+                if (LabEngine.CompareOrderIdsAscending(cand.OrderId, bestOrderId) >= 0) continue;
+
+                DateTime capturedLocal = new DateTime(cand.CapturedUtcTicks, DateTimeKind.Utc).ToLocalTime();
+                if (cutoff.HasValue && capturedLocal < cutoff.Value) continue;
+
+                if (string.Equals(LabEngine.BuildOrderPhotoSetSignature(cand.FilePaths), targetSignature, StringComparison.Ordinal))
+                {
+                    bestOrderId = cand.OrderId.Trim();
+                }
+            }
+
+            // 2. Check in-memory parsed order details cache (instant)
+            foreach (var kv in _parsedOrderDetailsCache)
+            {
+                if (token.IsCancellationRequested) return bestOrderId;
+                var cand = kv.Value;
+                if (cand == null || string.IsNullOrWhiteSpace(cand.OrderId)) continue;
+                if (!LabEngine.OrderSearchRegex.IsMatch(cand.OrderId.Trim())) continue;
+                if (LabEngine.CompareOrderIdsAscending(cand.OrderId, bestOrderId) >= 0) continue;
+                if (!string.IsNullOrWhiteSpace(cand.SourcePath) && !LabEngine.IsOrderFileWithinCruiseWindow(cand.SourcePath, cutoff)) continue;
+
+                if (string.Equals(LabEngine.BuildOrderPhotoSetSignature(cand.FilePaths), targetSignature, StringComparison.Ordinal))
+                {
+                    bestOrderId = cand.OrderId.Trim();
+                }
+            }
+
+            // 3. Strictly read-only scan of ordersDir (and incomingDir if distinct) for any lower Order ID .txt
             string ordersDir = !string.IsNullOrWhiteSpace(_config.OrdersFolder) ? _config.OrdersFolder : @"Z:\PixelsOrder\Processed";
             string incomingDir = _config.GetEffectiveIncomingOrdersFolder();
 
@@ -1546,40 +1584,20 @@ namespace LabTools
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            int totalIsolated = 0;
-            bool removedIncoming = false;
-
             foreach (string dir in dirsToScan)
             {
                 if (token.IsCancellationRequested) break;
-                var movedPaths = LabEngine.IsolateDuplicateOrderFiles(
+                bestOrderId = LabEngine.FindLowestMatchingOrderIdReadOnly(
                     dir,
-                    currentOrderId,
-                    currentOrderSourcePath,
+                    bestOrderId,
+                    orderHit.SourcePath,
                     targetPhotos,
                     cutoff,
                     token
                 );
-
-                foreach (string movedPath in movedPaths)
-                {
-                    totalIsolated++;
-                    _orderCabinIndex.TryRemove(movedPath, out _);
-                    _parsedOrderDetailsCache.TryRemove(movedPath, out _);
-                    string dupId = Path.GetFileNameWithoutExtension(movedPath).Trim();
-                    if (!string.IsNullOrEmpty(dupId) && _incomingOrdersById.TryRemove(dupId, out _))
-                    {
-                        removedIncoming = true;
-                    }
-                }
             }
 
-            if (removedIncoming)
-            {
-                ScheduleSaveIncomingOrdersCache();
-            }
-
-            return totalIsolated;
+            return bestOrderId;
         }
 
         private CabinOrderInfo? FindOrderById(string orderId, CancellationToken token)
@@ -2352,7 +2370,7 @@ namespace LabTools
             }
             catch { }
 
-            var sorted = list.OrderByDescending(o => o.OrderId, StringComparer.OrdinalIgnoreCase).ToList();
+            var sorted = LabEngine.DeduplicateOrdersByPhotoSetKeepLowestId(list);
             sw.Stop();
             double elapsedSec = sw.Elapsed.TotalSeconds;
 
