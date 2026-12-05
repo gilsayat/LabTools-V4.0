@@ -245,6 +245,14 @@ interface NativeInitResponse {
   history: HistoryRecord[];
 }
 
+interface NativeSaveConfigResponse {
+  saved?: boolean;
+  config?: AppConfig;
+  nextCanvasNumber?: number;
+  hubCanvasOrders?: HubCanvasItem[] | null;
+  lastOrderText?: string | null;
+}
+
 interface NativeSearchResponse {
   files: FileItem[];
   cabin?: string;
@@ -526,6 +534,15 @@ export default function App() {
             [incoming.CurrentVoyage]: obj.history as HistoryRecord[],
           }));
         }
+        if (typeof obj.nextCanvasNumber === 'number' && obj.nextCanvasNumber > 0) {
+          setNextCanvasNumber(obj.nextCanvasNumber);
+        }
+        if (Array.isArray(obj.hubCanvasOrders)) {
+          setHubCanvasOrders(obj.hubCanvasOrders as HubCanvasItem[]);
+        }
+        if (typeof obj.lastOrderText === 'string' && obj.lastOrderText) {
+          setLastOrderText(obj.lastOrderText);
+        }
       } else if (eventName === 'downloadOrder' && typeof obj.folderName === 'string') {
         setLastOrderText(`Order Received: Cabin ${obj.folderName}`);
         setIsFlashingOrder(true);
@@ -596,7 +613,19 @@ export default function App() {
       if (skipNextNativeSaveRef.current) {
         skipNextNativeSaveRef.current = false;
       } else {
-        invokeNative('saveConfig', { config, syncAllPcs: false }).catch(() => {});
+        invokeNative<NativeSaveConfigResponse>('saveConfig', { config, syncAllPcs: false })
+          .then((res) => {
+            if (typeof res?.nextCanvasNumber === 'number' && res.nextCanvasNumber > 0) {
+              setNextCanvasNumber(res.nextCanvasNumber);
+            }
+            if (Array.isArray(res?.hubCanvasOrders)) {
+              setHubCanvasOrders(res.hubCanvasOrders);
+            }
+            if (typeof res?.lastOrderText === 'string' && res.lastOrderText) {
+              setLastOrderText(res.lastOrderText);
+            }
+          })
+          .catch(() => {});
       }
     }
   }, [config, isNativeDesktop]);
@@ -3843,12 +3872,38 @@ export default function App() {
         config={config}
         onClose={() => setSettingsOpen(false)}
         onSaveConfig={(updated, syncAllPcs) => {
+          const prevPrintshop = (config.PrintshopFolder || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+          const nextPrintshop = (updated.PrintshopFolder || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+          const prevHubCanvas = (config.HubAppCanvasFolder || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+          const nextHubCanvas = (updated.HubAppCanvasFolder || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+
           if (isNativeDesktop) {
             skipNextNativeSaveRef.current = true;
             setConfig(updated);
-            invokeNative('saveConfig', { config: updated, syncAllPcs }).catch(() => {});
+            invokeNative<NativeSaveConfigResponse>('saveConfig', {
+              config: updated,
+              syncAllPcs,
+            })
+              .then((res) => {
+                if (typeof res?.nextCanvasNumber === 'number' && res.nextCanvasNumber > 0) {
+                  setNextCanvasNumber(res.nextCanvasNumber);
+                }
+                if (Array.isArray(res?.hubCanvasOrders)) {
+                  setHubCanvasOrders(res.hubCanvasOrders);
+                }
+                if (typeof res?.lastOrderText === 'string' && res.lastOrderText) {
+                  setLastOrderText(res.lastOrderText);
+                }
+              })
+              .catch(() => {});
           } else {
             setConfig(updated);
+            if (prevPrintshop !== nextPrintshop) {
+              setNextCanvasNumber(1);
+            }
+            if (prevHubCanvas !== nextHubCanvas) {
+              setHubCanvasOrders(getSeededHubCanvasOrders(updated.HubAppCanvasFolder));
+            }
           }
           if (syncAllPcs) {
             setStatusMessage('Synced all folder paths across all PCs.');
