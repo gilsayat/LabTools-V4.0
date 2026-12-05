@@ -66,6 +66,10 @@ import { InteractiveBanana } from './components/InteractiveBanana';
 import { BananaBroadsideModal } from './components/BananaBroadsideModal';
 import { FeedJaromeModal } from './components/FeedJaromeModal';
 import { isFeedJaromeTrigger } from './lib/feedJaromeRules';
+import {
+  ChristmasJaromeOverlay,
+  isChristmasCameoTrigger,
+} from './components/ChristmasJaromeOverlay';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
@@ -412,6 +416,8 @@ export default function App() {
   const [borderQueue, setBorderQueue] = useState<BorderQueueState | null>(null);
   const [bananaGameOpen, setBananaGameOpen] = useState(false);
   const [feedJaromeOpen, setFeedJaromeOpen] = useState(false);
+  const [christmasCameoOpen, setChristmasCameoOpen] = useState(false);
+  const [christmasCameoKey, setChristmasCameoKey] = useState(0);
 
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -860,6 +866,14 @@ export default function App() {
       if (isFeedJaromeTrigger(query)) {
         searchInputRef.current?.blur();
         setFeedJaromeOpen(true);
+        return;
+      }
+
+      // Hidden holiday trigger: searching "christmas" launches the 15s Sneaky Santa Jarome cameo
+      if (isChristmasCameoTrigger(query)) {
+        searchInputRef.current?.blur();
+        setChristmasCameoKey((k) => k + 1);
+        setChristmasCameoOpen(true);
         return;
       }
 
@@ -3428,7 +3442,7 @@ export default function App() {
               />
 
               {/* Bottom Half: Canvas Order Studio */}
-              <div className="flex flex-col gap-1.5">
+              <div data-christmas-target="post-canvas-card" className="flex flex-col gap-1.5">
                 {/* Left-Aligned Inline NEXT CANVAS NO. Readout */}
                 <div className="flex items-center gap-2.5 py-0.5">
                   <span
@@ -3525,6 +3539,7 @@ export default function App() {
 
                   <button
                     type="button"
+                    data-christmas-target="post-canvas-btn"
                     onClick={handlePostCanvasOrder}
                     className="min-h-[58px] sm:min-h-full rounded-[8px] text-[12px] font-bold text-white cursor-pointer hover:opacity-95 whitespace-nowrap px-3 flex flex-col items-center justify-center gap-1"
                     style={{ backgroundColor: palette.accentTeal }}
@@ -3792,6 +3807,11 @@ export default function App() {
           open={feedJaromeOpen}
           palette={palette}
           onClose={() => setFeedJaromeOpen(false)}
+        />
+        <ChristmasJaromeOverlay
+          open={christmasCameoOpen}
+          runKey={christmasCameoKey}
+          onFinish={() => setChristmasCameoOpen(false)}
         />
       </div>
 
