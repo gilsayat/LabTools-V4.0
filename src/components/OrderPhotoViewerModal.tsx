@@ -60,12 +60,21 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
     setPreviewErrorUrl(null);
   }, [order, uniqueFilePaths]);
 
-  // Silently preload sibling photos of this order into browser/WebView2 memory cache for instant switching
+  // Silently preload only the adjacent ±2 sibling photos around the active photo so stepping stays instant without RAM/SMB spikes on large packages
   useEffect(() => {
     if (!order || uniqueFilePaths.length <= 1) return;
+    const currentIdx = Math.max(0, uniqueFilePaths.indexOf(activePath));
+    const preloadIndices = new Set<number>();
+    for (let offset = -2; offset <= 2; offset++) {
+      const idx = currentIdx + offset;
+      if (idx >= 0 && idx < uniqueFilePaths.length && idx !== currentIdx) {
+        preloadIndices.add(idx);
+      }
+    }
+
     const preloaded: HTMLImageElement[] = [];
-    for (const filePath of uniqueFilePaths) {
-      const url = resolvePreviewUrl(filePath, order.Cabin);
+    for (const idx of preloadIndices) {
+      const url = resolvePreviewUrl(uniqueFilePaths[idx], order.Cabin);
       if (!url) continue;
       const img = new Image();
       img.decoding = 'async';
@@ -77,7 +86,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
         img.src = '';
       }
     };
-  }, [order, uniqueFilePaths, resolvePreviewUrl]);
+  }, [order, uniqueFilePaths, activePath, resolvePreviewUrl]);
 
   if (!order) return null;
 
@@ -238,7 +247,7 @@ export const OrderPhotoViewerModal: React.FC<OrderPhotoViewerModalProps> = ({
                     src={activePreviewUrl}
                     alt={getFileNameFromPath(safeActivePath)}
                     loading="eager"
-                    decoding="sync"
+                    decoding="async"
                     onError={() => setPreviewErrorUrl(activePreviewUrl)}
                     className="w-full h-full object-contain"
                   />

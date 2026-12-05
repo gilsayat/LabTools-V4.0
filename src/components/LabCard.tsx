@@ -10,7 +10,7 @@ interface LabCardProps {
   children: React.ReactNode;
 }
 
-export const LabCard: React.FC<LabCardProps> = ({
+export const LabCard: React.FC<LabCardProps> = React.memo(({
   title,
   rightBadge,
   palette,
@@ -43,7 +43,7 @@ export const LabCard: React.FC<LabCardProps> = ({
       <div className="px-3 pb-2.5 pt-1 flex-1 flex flex-col min-h-0">{children}</div>
     </section>
   );
-};
+});
 
 interface EditableComboBoxProps {
   value: string;
@@ -55,7 +55,7 @@ interface EditableComboBoxProps {
   heightClass?: string;
 }
 
-export const EditableComboBox: React.FC<EditableComboBoxProps> = ({
+export const EditableComboBox: React.FC<EditableComboBoxProps> = React.memo(({
   value,
   options,
   onChange,
@@ -146,14 +146,14 @@ export const EditableComboBox: React.FC<EditableComboBoxProps> = ({
       )}
     </div>
   );
-};
+});
 
 interface ThemeToggleSwitchProps {
   isDark: boolean;
   onToggle: () => void;
 }
 
-export const ThemeToggleSwitch: React.FC<ThemeToggleSwitchProps> = ({
+export const ThemeToggleSwitch: React.FC<ThemeToggleSwitchProps> = React.memo(({
   isDark,
   onToggle,
 }) => {
@@ -189,14 +189,14 @@ export const ThemeToggleSwitch: React.FC<ThemeToggleSwitchProps> = ({
       />
     </button>
   );
-};
+});
 
 interface CapsuleToggleSwitchProps {
   isOn: boolean;
   onClick: () => void;
 }
 
-export const CapsuleToggleSwitch: React.FC<CapsuleToggleSwitchProps> = ({
+export const CapsuleToggleSwitch: React.FC<CapsuleToggleSwitchProps> = React.memo(({
   isOn,
   onClick,
 }) => {
@@ -226,4 +226,4 @@ export const CapsuleToggleSwitch: React.FC<CapsuleToggleSwitchProps> = ({
       />
     </button>
   );
-};
+});

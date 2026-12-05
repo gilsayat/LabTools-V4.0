@@ -236,27 +236,49 @@ namespace LabTools
 
             string tempPath = masterFilePath + "." + CurrentPcName + ".tmp";
             const int maxAttempts = 15;
+            bool moved = false;
 
-            for (int attempt = 1; ; attempt++)
+            try
             {
-                try
+                for (int attempt = 1; ; attempt++)
                 {
-                    ClearHiddenAttributesForWrite(tempPath);
-                    File.WriteAllText(tempPath, content, Encoding.UTF8);
-                    ClearHiddenAttributesForWrite(masterFilePath);
-                    if (File.Exists(masterFilePath)) File.Delete(masterFilePath);
-                    File.Move(tempPath, masterFilePath);
-                    ApplySuperHiddenAttributes(masterFilePath);
-                    return;
+                    try
+                    {
+                        ClearHiddenAttributesForWrite(tempPath);
+                        File.WriteAllText(tempPath, content, Encoding.UTF8);
+                        ApplySuperHiddenAttributes(tempPath);
+                        ClearHiddenAttributesForWrite(masterFilePath);
+                        if (File.Exists(masterFilePath)) File.Delete(masterFilePath);
+                        ClearHiddenAttributesForWrite(tempPath);
+                        File.Move(tempPath, masterFilePath);
+                        moved = true;
+                        ApplySuperHiddenAttributes(masterFilePath);
+                        return;
+                    }
+                    catch (IOException) when (attempt < maxAttempts)
+                    {
+                        Thread.Sleep(150);
+                    }
+                    catch (UnauthorizedAccessException) when (attempt < maxAttempts)
+                    {
+                        ClearHiddenAttributesForWrite(masterFilePath);
+                        Thread.Sleep(150);
+                    }
                 }
-                catch (IOException) when (attempt < maxAttempts)
+            }
+            finally
+            {
+                if (!moved)
                 {
-                    Thread.Sleep(150);
-                }
-                catch (UnauthorizedAccessException) when (attempt < maxAttempts)
-                {
-                    ClearHiddenAttributesForWrite(masterFilePath);
-                    Thread.Sleep(150);
+                    try
+                    {
+                        if (File.Exists(tempPath))
+                        {
+                            ClearHiddenAttributesForWrite(tempPath);
+                            File.Delete(tempPath);
+                        }
+                    }
+                    catch { }
                 }
             }
         }

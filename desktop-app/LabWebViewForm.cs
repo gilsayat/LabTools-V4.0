@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -66,6 +68,12 @@ namespace LabTools
         private DateTime _lastSelfConfigWriteUtc = DateTime.MinValue;
         private readonly object _searchCtsLock = new object();
         private readonly object _watcherLock = new object();
+        private readonly object _canvasSnapshotLock = new object();
+        private System.Threading.Timer? _canvasFocusDebounce;
+        private string _lastPrintshopSnapshot = "";
+        private int _lastPublishedNextCanvasNumber = -1;
+        private string _lastHubCanvasSnapshot = "";
+        private int _canvasFocusRefreshBusy;
         private CancellationTokenSource? _searchCts;
         private double _desiredZoomFactor = 1.0;
         private bool _appReadySignaled;
@@ -110,6 +118,7 @@ namespace LabTools
         private volatile bool _hasCompletedSessionOrderScan;
         private long _lastSharedIncomingWriteTicks;
         private int _incomingPollBusy;
+        private long _incomingOfflineUntilUtcTicks;
         private string _indexedOrdersRootPath = "";
         private string _indexedCruiseVoyage = "";
         private readonly SemaphoreSlim _orderScanSemaphore = new SemaphoreSlim(1, 1);
@@ -118,6 +127,21 @@ namespace LabTools
             new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly object _photoScanLock = new object();
         private long _lastPhotoFullScanUtcTicks;
+
+        // Bounded in-memory LRU cache for tiny resized JPEG thumbnails (?thumb=1)
+        private const int MaxThumbCacheEntries = 120;
+        private const int ThumbMaxDimensionPx = 240;
+        private sealed class ThumbCacheEntry
+        {
+            public string Key = "";
+            public byte[] Data = Array.Empty<byte>();
+        }
+        private readonly object _thumbCacheLock = new object();
+        private readonly Dictionary<string, LinkedListNode<ThumbCacheEntry>> _thumbCacheMap =
+            new Dictionary<string, LinkedListNode<ThumbCacheEntry>>(StringComparer.OrdinalIgnoreCase);
+        private readonly LinkedList<ThumbCacheEntry> _thumbCacheLru = new LinkedList<ThumbCacheEntry>();
+        private static readonly ImageCodecInfo? JpegCodecInfo =
+            ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => string.Equals(c.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase));
 
         public event Action? AppReady;
         public event Action? StartupFailed;
@@ -158,6 +182,7 @@ namespace LabTools
             Controls.Add(_webView);
 
             DpiChanged += (_, _) => ApplyDpiWindowSizing(centerOnScreen: false);
+            Activated += (_, _) => TriggerCanvasFocusRefresh();
             Load += async (_, _) =>
             {
                 ApplyDpiWindowSizing(centerOnScreen: true);
@@ -166,7 +191,11 @@ namespace LabTools
             FormClosing += (s, args) =>
             {
                 _isDisposing = true;
-                bool hadPendingIncomingSave = _incomingSaveDebounce != null;
+                bool hadPendingIncomingSave;
+                lock (_watcherLock)
+                {
+                    hadPendingIncomingSave = _incomingSaveDebounce != null;
+                }
                 _revealFadeTimer?.Stop();
                 _revealFadeTimer?.Dispose();
                 _navFallbackTimer?.Stop();
@@ -174,9 +203,18 @@ namespace LabTools
                 DisposeWatchers();
                 if (hadPendingIncomingSave && !_incomingOrdersById.IsEmpty)
                 {
-                    SaveIncomingOrdersCacheToDisk();
+                    // Flush fast local disk cache immediately; bound shared SMB flush so slow/offline Z:\ never hangs shutdown
+                    SaveIncomingOrdersCacheToDisk(includeSharedNetworkMirror: false);
+                    try
+                    {
+                        Task.Run(() => SaveIncomingOrdersCacheToDisk(includeSharedNetworkMirror: true)).Wait(1200);
+                    }
+                    catch { }
                 }
-                _searchCts?.Cancel();
+                lock (_searchCtsLock)
+                {
+                    try { _searchCts?.Cancel(); } catch { }
+                }
             };
         }
 
@@ -378,7 +416,8 @@ namespace LabTools
                 };
 
                 core.Navigate(VirtualOrigin + "/index.html");
-                SetupWatchers();
+                // Attach SMB folder watchers off the UI thread so slow network drives never stall app startup
+                _ = Task.Run(() => SetupWatchers());
             }
             catch (WebView2RuntimeNotFoundException)
             {
@@ -425,6 +464,7 @@ namespace LabTools
                 {
                     string filePath = ExtractQueryParam(uri.Query, "path");
                     string cabinHint = ExtractQueryParam(uri.Query, "cabin");
+                    bool wantThumb = ExtractQueryParam(uri.Query, "thumb") == "1";
 
                     if (string.IsNullOrWhiteSpace(filePath))
                     {
@@ -432,16 +472,17 @@ namespace LabTools
                             new MemoryStream(Array.Empty<byte>(), writable: false),
                             404,
                             "Not Found",
-                            "Content-Type: text/plain"
+                            "Content-Type: text/plain\r\nCache-Control: no-store"
                         );
                         return;
                     }
 
                     var deferral = e.GetDeferral();
-                    _ = Task.Run(() =>
+                    _ = Task.Run(async () =>
                     {
-                        FileStream? fileStream = null;
+                        Stream? responseStream = null;
                         string mime = "application/octet-stream";
+                        bool transientBusy = false;
                         try
                         {
                             string? resolved = null;
@@ -465,20 +506,66 @@ namespace LabTools
                             {
                                 CacheResolvedPhotoPath(resolved);
                                 mime = GetMimeType(resolved);
-                                fileStream = new FileStream(
-                                    resolved,
-                                    FileMode.Open,
-                                    FileAccess.Read,
-                                    FileShare.ReadWrite | FileShare.Delete,
-                                    65536,
-                                    FileOptions.SequentialScan
-                                );
+
+                                // Brief non-blocking async retries for network-copied photos (e.g., HubApp Canvas)
+                                // that are momentarily locked or still 0 bytes right after creation.
+                                int[] retryDelaysMs = { 80, 160, 280 };
+                                for (int attempt = 0; attempt <= retryDelaysMs.Length; attempt++)
+                                {
+                                    if (_isDisposing) break;
+                                    try
+                                    {
+                                        var fs = new FileStream(
+                                            resolved,
+                                            FileMode.Open,
+                                            FileAccess.Read,
+                                            FileShare.ReadWrite | FileShare.Delete,
+                                            65536,
+                                            FileOptions.SequentialScan
+                                        );
+                                        long fileLen = fs.Length;
+                                        if (fileLen > 0)
+                                        {
+                                            if (wantThumb)
+                                            {
+                                                long lastWriteTicks = 0;
+                                                try { lastWriteTicks = File.GetLastWriteTimeUtc(resolved).Ticks; } catch { }
+                                                if (TryBuildOrGetCachedThumbnailJpeg(resolved, fs, fileLen, lastWriteTicks, out byte[]? thumbBytes) &&
+                                                    thumbBytes != null && thumbBytes.Length > 0)
+                                                {
+                                                    fs.Dispose();
+                                                    responseStream = new MemoryStream(thumbBytes, writable: false);
+                                                    mime = "image/jpeg";
+                                                    transientBusy = false;
+                                                    break;
+                                                }
+                                                try { fs.Position = 0; } catch { }
+                                            }
+
+                                            responseStream = fs;
+                                            transientBusy = false;
+                                            break;
+                                        }
+                                        // 0-byte file mid-copy: dispose and retry briefly; never serve empty 200 OK
+                                        fs.Dispose();
+                                        transientBusy = true;
+                                    }
+                                    catch (IOException)
+                                    {
+                                        transientBusy = true;
+                                    }
+
+                                    if (attempt < retryDelaysMs.Length)
+                                    {
+                                        await Task.Delay(retryDelaysMs[attempt]).ConfigureAwait(false);
+                                    }
+                                }
                             }
                         }
                         catch
                         {
-                            try { fileStream?.Dispose(); } catch { }
-                            fileStream = null;
+                            try { responseStream?.Dispose(); } catch { }
+                            responseStream = null;
                         }
 
                         void CompleteOnUi()
@@ -488,15 +575,24 @@ namespace LabTools
                             {
                                 if (!_isDisposing && !IsDisposed && _webView.CoreWebView2 != null)
                                 {
-                                    if (fileStream != null)
+                                    if (responseStream != null)
                                     {
                                         e.Response = env.CreateWebResourceResponse(
-                                            fileStream,
+                                            responseStream,
                                             200,
                                             "OK",
                                             $"Content-Type: {mime}\r\nCache-Control: private, max-age=300\r\nAccess-Control-Allow-Origin: {VirtualOrigin}"
                                         );
                                         handedOff = true;
+                                    }
+                                    else if (transientBusy)
+                                    {
+                                        e.Response = env.CreateWebResourceResponse(
+                                            new MemoryStream(Array.Empty<byte>(), writable: false),
+                                            503,
+                                            "Service Unavailable",
+                                            "Content-Type: text/plain\r\nCache-Control: no-store"
+                                        );
                                     }
                                     else
                                     {
@@ -504,7 +600,7 @@ namespace LabTools
                                             new MemoryStream(Array.Empty<byte>(), writable: false),
                                             404,
                                             "Not Found",
-                                            "Content-Type: text/plain"
+                                            "Content-Type: text/plain\r\nCache-Control: no-store"
                                         );
                                     }
                                 }
@@ -514,7 +610,7 @@ namespace LabTools
                             {
                                 if (!handedOff)
                                 {
-                                    try { fileStream?.Dispose(); } catch { }
+                                    try { responseStream?.Dispose(); } catch { }
                                 }
                                 try { deferral.Complete(); } catch { }
                             }
@@ -527,7 +623,7 @@ namespace LabTools
                         }
                         catch
                         {
-                            try { fileStream?.Dispose(); } catch { }
+                            try { responseStream?.Dispose(); } catch { }
                             try { deferral.Complete(); } catch { }
                         }
                     });
@@ -572,6 +668,134 @@ namespace LabTools
                     "Content-Type: text/plain"
                 );
             }
+        }
+
+        private bool TryBuildOrGetCachedThumbnailJpeg(
+            string resolvedPath,
+            FileStream sourceStream,
+            long fileLen,
+            long lastWriteUtcTicks,
+            out byte[]? jpegBytes)
+        {
+            jpegBytes = null;
+            string cacheKey = $"{resolvedPath}|{fileLen}|{lastWriteUtcTicks}";
+
+            lock (_thumbCacheLock)
+            {
+                if (_thumbCacheMap.TryGetValue(cacheKey, out LinkedListNode<ThumbCacheEntry>? existingNode))
+                {
+                    _thumbCacheLru.Remove(existingNode);
+                    _thumbCacheLru.AddFirst(existingNode);
+                    jpegBytes = existingNode.Value.Data;
+                    return true;
+                }
+            }
+
+            try
+            {
+                // Skip GDI+ decode for formats net48 System.Drawing cannot decode natively (e.g., WebP)
+                string ext = Path.GetExtension(resolvedPath).ToLowerInvariant();
+                if (ext == ".webp" || ext == ".svg") return false;
+
+                using Image srcImg = Image.FromStream(sourceStream, useEmbeddedColorManagement: false, validateImageData: false);
+                ApplyExifOrientationIfPresent(srcImg);
+
+                int srcW = srcImg.Width;
+                int srcH = srcImg.Height;
+                if (srcW <= 0 || srcH <= 0) return false;
+
+                double scale = Math.Min(1.0, (double)ThumbMaxDimensionPx / Math.Max(srcW, srcH));
+                int dstW = Math.Max(1, (int)Math.Round(srcW * scale));
+                int dstH = Math.Max(1, (int)Math.Round(srcH * scale));
+
+                using var thumbBmp = new Bitmap(dstW, dstH, PixelFormat.Format24bppRgb);
+                using (var g = Graphics.FromImage(thumbBmp))
+                {
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.CompositingQuality = CompositingQuality.HighSpeed;
+                    g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                    g.SmoothingMode = SmoothingMode.HighSpeed;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.Clear(Color.FromArgb(0x18, 0x19, 0x1D));
+                    g.DrawImage(srcImg, 0, 0, dstW, dstH);
+                }
+
+                using var ms = new MemoryStream(8192);
+                if (JpegCodecInfo != null)
+                {
+                    using var encParams = new EncoderParameters(1);
+                    encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
+                    thumbBmp.Save(ms, JpegCodecInfo, encParams);
+                }
+                else
+                {
+                    thumbBmp.Save(ms, ImageFormat.Jpeg);
+                }
+
+                byte[] result = ms.ToArray();
+                if (result.Length == 0) return false;
+
+                lock (_thumbCacheLock)
+                {
+                    if (_thumbCacheMap.TryGetValue(cacheKey, out LinkedListNode<ThumbCacheEntry>? raceNode))
+                    {
+                        _thumbCacheLru.Remove(raceNode);
+                        _thumbCacheLru.AddFirst(raceNode);
+                    }
+                    else
+                    {
+                        var node = new LinkedListNode<ThumbCacheEntry>(new ThumbCacheEntry
+                        {
+                            Key = cacheKey,
+                            Data = result
+                        });
+                        _thumbCacheLru.AddFirst(node);
+                        _thumbCacheMap[cacheKey] = node;
+
+                        while (_thumbCacheMap.Count > MaxThumbCacheEntries && _thumbCacheLru.Last != null)
+                        {
+                            var oldest = _thumbCacheLru.Last;
+                            _thumbCacheLru.RemoveLast();
+                            _thumbCacheMap.Remove(oldest.Value.Key);
+                        }
+                    }
+                }
+
+                jpegBytes = result;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void ApplyExifOrientationIfPresent(Image img)
+        {
+            const int ExifOrientationId = 0x0112;
+            try
+            {
+                if (!img.PropertyIdList.Contains(ExifOrientationId)) return;
+                PropertyItem prop = img.GetPropertyItem(ExifOrientationId);
+                if (prop?.Value == null || prop.Value.Length < 2) return;
+                int orientation = BitConverter.ToUInt16(prop.Value, 0);
+                RotateFlipType flip = orientation switch
+                {
+                    2 => RotateFlipType.RotateNoneFlipX,
+                    3 => RotateFlipType.Rotate180FlipNone,
+                    4 => RotateFlipType.Rotate180FlipX,
+                    5 => RotateFlipType.Rotate90FlipX,
+                    6 => RotateFlipType.Rotate90FlipNone,
+                    7 => RotateFlipType.Rotate270FlipX,
+                    8 => RotateFlipType.Rotate270FlipNone,
+                    _ => RotateFlipType.RotateNoneFlipNone
+                };
+                if (flip != RotateFlipType.RotateNoneFlipNone)
+                {
+                    img.RotateFlip(flip);
+                }
+            }
+            catch { }
         }
 
         private static string DecodeQueryComponent(string raw)
@@ -821,7 +1045,7 @@ namespace LabTools
                 return;
             }
 
-            _ = Task.Run(() => ExecuteRpcBackground(id, action, payload));
+            _ = Task.Run(() => ExecuteRpcBackgroundAsync(id, action, payload));
         }
 
         private void HandleWindowCommand(string cmd)
@@ -1049,31 +1273,33 @@ namespace LabTools
             return isDual ? "dual-auto" : "single";
         }
 
-        private void ExecuteRpcBackground(string id, string action, JsonObject payload)
+        private async Task ExecuteRpcBackgroundAsync(string id, string action, JsonObject payload)
         {
             try
             {
-                object? result = action switch
-                {
-                    "init" => HandleInit(),
-                    "saveConfig" => HandleSaveConfig(payload),
-                    "checkMachine" => HandleCheckMachine(payload),
-                    "search" => HandleSearch(payload),
-                    "importList" => HandleImportList(payload),
-                    "checkOrders" => HandleCheckOrders(payload),
-                    "saveBorderedPhoto" => HandleSaveBorderedPhoto(payload),
-                    "print" => HandlePrint(payload),
-                    "copyToUsb" => HandleCopyFiles(payload, isUsb: true),
-                    "copyToDownloads" => HandleCopyFiles(payload, isUsb: false),
-                    "postCanvas" => HandlePostCanvas(payload),
-                    "postHubCanvas" => HandlePostHubCanvas(payload),
-                    "printCanvas8x10" => HandlePrintCanvas8x10(payload),
-                    "getHistory" => HandleGetHistory(payload),
-                    "setVoyage" => HandleSetVoyage(payload),
-                    "instantReprint" => HandleInstantReprint(payload),
-                    "clearHistory" => HandleClearHistory(payload),
-                    _ => throw new InvalidOperationException($"Unknown native action: {action}")
-                };
+                object? result = action == "checkMachine"
+                    ? await HandleCheckMachineAsync(payload).ConfigureAwait(false)
+                    : action switch
+                    {
+                        "init" => HandleInit(),
+                        "saveConfig" => HandleSaveConfig(payload),
+                        "refreshCanvasState" => HandleRefreshCanvasState(),
+                        "search" => HandleSearch(payload),
+                        "importList" => HandleImportList(payload),
+                        "checkOrders" => HandleCheckOrders(payload),
+                        "saveBorderedPhoto" => HandleSaveBorderedPhoto(payload),
+                        "print" => HandlePrint(payload),
+                        "copyToUsb" => HandleCopyFiles(payload, isUsb: true),
+                        "copyToDownloads" => HandleCopyFiles(payload, isUsb: false),
+                        "postCanvas" => HandlePostCanvas(payload),
+                        "postHubCanvas" => HandlePostHubCanvas(payload),
+                        "printCanvas8x10" => HandlePrintCanvas8x10(payload),
+                        "getHistory" => HandleGetHistory(payload),
+                        "setVoyage" => HandleSetVoyage(payload),
+                        "instantReprint" => HandleInstantReprint(payload),
+                        "clearHistory" => HandleClearHistory(payload),
+                        _ => throw new InvalidOperationException($"Unknown native action: {action}")
+                    };
 
                 PostRpcSuccess(id, result);
             }
@@ -1355,11 +1581,25 @@ namespace LabTools
                 TriggerBackgroundOrderIndexWarmup();
             }
 
-            int nextCanvas = ComputeNextCanvasNumber();
+            int nextCanvas;
+            if (printshopChanged || hubCanvasChanged)
+            {
+                nextCanvas = ComputeNextCanvasNumber();
+            }
+            else
+            {
+                int cachedNext;
+                lock (_canvasSnapshotLock)
+                {
+                    cachedNext = _lastPublishedNextCanvasNumber;
+                }
+                nextCanvas = cachedNext > 0 ? cachedNext : ComputeNextCanvasNumber();
+            }
+
             List<object>? hubOrders = hubCanvasChanged ? ScanHubCanvasOrders() : null;
             string? latestOrder = downloadsChanged ? DetectLatestDownloadFolder() : null;
 
-            if (printshopChanged)
+            if (printshopChanged || hubCanvasChanged)
             {
                 PostEvent("nextCanvasUpdated", new { nextCanvasNumber = nextCanvas });
             }
@@ -1378,7 +1618,62 @@ namespace LabTools
             };
         }
 
-        private object HandleCheckMachine(JsonObject payload)
+        private object HandleRefreshCanvasState()
+        {
+            EnsurePrintshopAndHubWatchersAttached();
+            bool printshopChanged = TryScanPrintshopIfChanged(out int nextCanvas);
+            bool hubChanged = TryScanHubCanvasIfChanged(out List<object> hubOrders);
+
+            if (!printshopChanged && !hubChanged)
+            {
+                return new { unchanged = true };
+            }
+
+            return new
+            {
+                unchanged = false,
+                nextCanvasNumber = printshopChanged ? (int?)nextCanvas : null,
+                hubCanvasOrders = hubChanged ? hubOrders : null
+            };
+        }
+
+        private void TriggerCanvasFocusRefresh()
+        {
+            if (_isDisposing || !_appReadySignaled) return;
+            try
+            {
+                lock (_watcherLock)
+                {
+                    if (_isDisposing) return;
+                    _canvasFocusDebounce?.Dispose();
+                    _canvasFocusDebounce = new System.Threading.Timer(_ =>
+                    {
+                        if (_isDisposing) return;
+                        if (Interlocked.CompareExchange(ref _canvasFocusRefreshBusy, 1, 0) != 0) return;
+                        try
+                        {
+                            EnsurePrintshopAndHubWatchersAttached();
+                            if (TryScanPrintshopIfChanged(out int nextCanvas))
+                            {
+                                PostEvent("nextCanvasUpdated", new { nextCanvasNumber = nextCanvas });
+                            }
+                            if (TryScanHubCanvasIfChanged(out List<object> hubOrders))
+                            {
+                                PostEvent("hubCanvasUpdated", new { items = hubOrders });
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _canvasFocusRefreshBusy, 0);
+                        }
+                    }, null, 250, Timeout.Infinite);
+                }
+            }
+            catch { }
+        }
+
+        private async Task<object> HandleCheckMachineAsync(JsonObject payload)
         {
             string machine = payload["machine"]?.GetValue<string>() ?? _config.SelectedMachine;
             string path = LabEngine.GetMachineFolder(_config, machine);
@@ -1387,8 +1682,12 @@ namespace LabTools
             bool exists = false;
             try
             {
-                var checkTask = Task.Run(() => Directory.Exists(path));
-                if (checkTask.Wait(2500)) exists = checkTask.Result;
+                Task<bool> checkTask = Task.Run(() => Directory.Exists(path));
+                Task completed = await Task.WhenAny(checkTask, Task.Delay(2500)).ConfigureAwait(false);
+                if (completed == checkTask)
+                {
+                    exists = await checkTask.ConfigureAwait(false);
+                }
             }
             catch { exists = false; }
 
@@ -2772,6 +3071,7 @@ namespace LabTools
             if (string.IsNullOrWhiteSpace(_config.PrintshopFolder))
                 throw new InvalidOperationException("Printshop folder is not configured.");
             Directory.CreateDirectory(_config.PrintshopFolder);
+            EnsurePrintshopAndHubWatchersAttached();
 
             var itemsArr = payload["items"] as JsonArray ?? new JsonArray();
             int nextNum = ComputeNextCanvasNumber();
@@ -2819,6 +3119,7 @@ namespace LabTools
                 throw new FileNotFoundException("HubApp canvas source photo was not found: " + srcPath);
 
             Directory.CreateDirectory(_config.PrintshopFolder);
+            EnsurePrintshopAndHubWatchersAttached();
             int nextNum = ComputeNextCanvasNumber();
             string numPrefix = nextNum.ToString("D3", CultureInfo.InvariantCulture);
             string ext = Path.GetExtension(srcPath);
@@ -3014,56 +3315,142 @@ namespace LabTools
             catch { return 6000000; }
         }
 
-        private int ComputeNextCanvasNumber()
+        private int ScanPrintshopWithSnapshot(out string snapshot)
         {
             int highest = 0;
+            string normFolder = NormalizeFolderForCompare(_config.PrintshopFolder);
+            var entries = new List<string>();
+            bool folderExists = false;
+
             try
             {
                 if (!string.IsNullOrWhiteSpace(_config.PrintshopFolder) && Directory.Exists(_config.PrintshopFolder))
                 {
-                    foreach (string file in Directory.EnumerateFiles(_config.PrintshopFolder))
+                    folderExists = true;
+                    var dirInfo = new DirectoryInfo(_config.PrintshopFolder);
+                    foreach (FileInfo fi in dirInfo.EnumerateFiles())
                     {
-                        string name = Path.GetFileNameWithoutExtension(file);
-                        var m = Regex.Match(name, @"^(\d{1,4})[_\-\s]");
-                        if (m.Success && int.TryParse(m.Groups[1].Value, out int num) && num > highest)
+                        try
                         {
-                            highest = num;
+                            string baseName = Path.GetFileNameWithoutExtension(fi.Name);
+                            var m = Regex.Match(baseName, @"^(\d{1,4})[_\-\s]");
+                            if (m.Success && int.TryParse(m.Groups[1].Value, out int num) && num > highest)
+                            {
+                                highest = num;
+                            }
+                            entries.Add($"{fi.Name.ToLowerInvariant()}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}");
                         }
+                        catch { }
                     }
                 }
             }
             catch { }
+
+            entries.Sort(StringComparer.Ordinal);
+            snapshot = folderExists
+                ? $"OK|{normFolder.ToLowerInvariant()}|{string.Join(";", entries)}"
+                : $"MISSING|{normFolder.ToLowerInvariant()}";
             return highest + 1;
         }
 
-        private List<object> ScanHubCanvasOrders()
+        private int ComputeNextCanvasNumber()
+        {
+            int nextCanvas = ScanPrintshopWithSnapshot(out string snap);
+            lock (_canvasSnapshotLock)
+            {
+                _lastPrintshopSnapshot = snap;
+                _lastPublishedNextCanvasNumber = nextCanvas;
+            }
+            return nextCanvas;
+        }
+
+        private bool TryScanPrintshopIfChanged(out int nextCanvas)
+        {
+            nextCanvas = ScanPrintshopWithSnapshot(out string snap);
+            lock (_canvasSnapshotLock)
+            {
+                if (string.Equals(_lastPrintshopSnapshot, snap, StringComparison.Ordinal) &&
+                    _lastPublishedNextCanvasNumber == nextCanvas)
+                {
+                    return false;
+                }
+                _lastPrintshopSnapshot = snap;
+                _lastPublishedNextCanvasNumber = nextCanvas;
+                return true;
+            }
+        }
+
+        private List<object> ScanHubCanvasOrdersWithSnapshot(out string snapshot)
         {
             var list = new List<object>();
+            string normFolder = NormalizeFolderForCompare(_config.HubAppCanvasFolder);
+            var entries = new List<string>();
+            bool folderExists = false;
+
             try
             {
                 if (!string.IsNullOrWhiteSpace(_config.HubAppCanvasFolder) && Directory.Exists(_config.HubAppCanvasFolder))
                 {
-                    foreach (string file in Directory.EnumerateFiles(_config.HubAppCanvasFolder))
+                    folderExists = true;
+                    var dirInfo = new DirectoryInfo(_config.HubAppCanvasFolder);
+                    foreach (FileInfo fi in dirInfo.EnumerateFiles())
                     {
-                        string ext = Path.GetExtension(file);
-                        if (!LabEngine.ImageExtensions.Contains(ext)) continue;
-                        var parsed = LabEngine.ParseHubCanvasFile(file);
-                        list.Add(new
+                        try
                         {
-                            id = file,
-                            parsed.FileName,
-                            parsed.FullPath,
-                            parsed.Cabin,
-                            parsed.CanvasSize,
-                            parsed.PhotoName,
-                            parsed.Seller,
-                            PreviewUrl = ToPhotoUrl(file)
-                        });
+                            if (!LabEngine.ImageExtensions.Contains(fi.Extension)) continue;
+                            long size = fi.Length;
+                            long mtimeTicks = fi.LastWriteTimeUtc.Ticks;
+                            entries.Add($"{fi.Name.ToLowerInvariant()}|{size}|{mtimeTicks}");
+                            var parsed = LabEngine.ParseHubCanvasFile(fi.FullName);
+                            list.Add(new
+                            {
+                                id = fi.FullName,
+                                parsed.FileName,
+                                parsed.FullPath,
+                                parsed.Cabin,
+                                parsed.CanvasSize,
+                                parsed.PhotoName,
+                                parsed.Seller,
+                                PreviewUrl = ToPhotoUrl(fi.FullName) + $"&v={size}_{mtimeTicks}"
+                            });
+                        }
+                        catch { }
                     }
                 }
             }
             catch { }
+
+            entries.Sort(StringComparer.Ordinal);
+            snapshot = folderExists
+                ? $"OK|{normFolder.ToLowerInvariant()}|{string.Join(";", entries)}"
+                : $"MISSING|{normFolder.ToLowerInvariant()}";
             return list;
+        }
+
+        private List<object> ScanHubCanvasOrders()
+        {
+            var list = ScanHubCanvasOrdersWithSnapshot(out string snap);
+            lock (_canvasSnapshotLock)
+            {
+                _lastHubCanvasSnapshot = snap;
+            }
+            return list;
+        }
+
+        private bool TryScanHubCanvasIfChanged(out List<object> items)
+        {
+            var scanned = ScanHubCanvasOrdersWithSnapshot(out string snap);
+            lock (_canvasSnapshotLock)
+            {
+                if (string.Equals(_lastHubCanvasSnapshot, snap, StringComparison.Ordinal))
+                {
+                    items = new List<object>();
+                    return false;
+                }
+                _lastHubCanvasSnapshot = snap;
+                items = scanned;
+                return true;
+            }
         }
 
         private string DetectLatestDownloadFolder()
@@ -3120,6 +3507,25 @@ namespace LabTools
             return destPath;
         }
 
+        private void ScheduleWatcherDebounce(ref System.Threading.Timer? timerSlot, Action action, int delayMs)
+        {
+            if (_isDisposing) return;
+            try
+            {
+                lock (_watcherLock)
+                {
+                    if (_isDisposing) return;
+                    timerSlot?.Dispose();
+                    timerSlot = new System.Threading.Timer(_ =>
+                    {
+                        if (_isDisposing) return;
+                        try { action(); } catch { }
+                    }, null, delayMs, Timeout.Infinite);
+                }
+            }
+            catch { }
+        }
+
         private void SetupWatchers()
         {
             lock (_watcherLock)
@@ -3136,73 +3542,70 @@ namespace LabTools
                     {
                         _masterSyncWatcher = new FileSystemWatcher(masterDir, masterFile)
                         {
+                            InternalBufferSize = 32768,
                             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.CreationTime | NotifyFilters.FileName,
                             EnableRaisingEvents = true
                         };
                         FileSystemEventHandler onMasterChange = (_, _) =>
                         {
+                            if (_isDisposing) return;
                             if ((DateTime.UtcNow - _lastSelfConfigWriteUtc).TotalMilliseconds < 2500) return;
-                            _masterReloadDebounce?.Dispose();
-                            _masterReloadDebounce = new System.Threading.Timer(_ =>
+                            ScheduleWatcherDebounce(ref _masterReloadDebounce, () =>
                             {
-                                try
+                                string prevMaster = NormalizeFolderForCompare(_config.MasterSyncFolder);
+                                string prevDownloads = NormalizeFolderForCompare(_config.DownloadsFolder);
+                                string prevPrintshop = NormalizeFolderForCompare(_config.PrintshopFolder);
+                                string prevHubCanvas = NormalizeFolderForCompare(_config.HubAppCanvasFolder);
+                                string prevOrdersDir = NormalizeFolderForCompare(_config.OrdersFolder);
+                                string prevIncoming = NormalizeFolderForCompare(_config.IncomingOrdersFolder);
+                                string prevVoyage = (_config.CurrentVoyage ?? "").Trim();
+
+                                _config = AppConfig.Load();
+
+                                bool masterChanged = !string.Equals(prevMaster, NormalizeFolderForCompare(_config.MasterSyncFolder), StringComparison.OrdinalIgnoreCase);
+                                bool downloadsChanged = !string.Equals(prevDownloads, NormalizeFolderForCompare(_config.DownloadsFolder), StringComparison.OrdinalIgnoreCase);
+                                bool printshopChanged = !string.Equals(prevPrintshop, NormalizeFolderForCompare(_config.PrintshopFolder), StringComparison.OrdinalIgnoreCase);
+                                bool hubCanvasChanged = !string.Equals(prevHubCanvas, NormalizeFolderForCompare(_config.HubAppCanvasFolder), StringComparison.OrdinalIgnoreCase);
+                                bool ordersChanged = !string.Equals(prevOrdersDir, NormalizeFolderForCompare(_config.OrdersFolder), StringComparison.OrdinalIgnoreCase);
+                                bool incomingChanged = !string.Equals(prevIncoming, NormalizeFolderForCompare(_config.IncomingOrdersFolder), StringComparison.OrdinalIgnoreCase);
+                                bool voyageChanged = !string.Equals(prevVoyage, (_config.CurrentVoyage ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+
+                                bool watchedChanged =
+                                    masterChanged ||
+                                    downloadsChanged ||
+                                    printshopChanged ||
+                                    hubCanvasChanged ||
+                                    ordersChanged ||
+                                    incomingChanged;
+
+                                if (ordersChanged || voyageChanged)
                                 {
-                                    string prevMaster = NormalizeFolderForCompare(_config.MasterSyncFolder);
-                                    string prevDownloads = NormalizeFolderForCompare(_config.DownloadsFolder);
-                                    string prevPrintshop = NormalizeFolderForCompare(_config.PrintshopFolder);
-                                    string prevHubCanvas = NormalizeFolderForCompare(_config.HubAppCanvasFolder);
-                                    string prevOrdersDir = NormalizeFolderForCompare(_config.OrdersFolder);
-                                    string prevIncoming = NormalizeFolderForCompare(_config.IncomingOrdersFolder);
-                                    string prevVoyage = (_config.CurrentVoyage ?? "").Trim();
-
-                                    _config = AppConfig.Load();
-
-                                    bool masterChanged = !string.Equals(prevMaster, NormalizeFolderForCompare(_config.MasterSyncFolder), StringComparison.OrdinalIgnoreCase);
-                                    bool downloadsChanged = !string.Equals(prevDownloads, NormalizeFolderForCompare(_config.DownloadsFolder), StringComparison.OrdinalIgnoreCase);
-                                    bool printshopChanged = !string.Equals(prevPrintshop, NormalizeFolderForCompare(_config.PrintshopFolder), StringComparison.OrdinalIgnoreCase);
-                                    bool hubCanvasChanged = !string.Equals(prevHubCanvas, NormalizeFolderForCompare(_config.HubAppCanvasFolder), StringComparison.OrdinalIgnoreCase);
-                                    bool ordersChanged = !string.Equals(prevOrdersDir, NormalizeFolderForCompare(_config.OrdersFolder), StringComparison.OrdinalIgnoreCase);
-                                    bool incomingChanged = !string.Equals(prevIncoming, NormalizeFolderForCompare(_config.IncomingOrdersFolder), StringComparison.OrdinalIgnoreCase);
-                                    bool voyageChanged = !string.Equals(prevVoyage, (_config.CurrentVoyage ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
-
-                                    bool watchedChanged =
-                                        masterChanged ||
-                                        downloadsChanged ||
-                                        printshopChanged ||
-                                        hubCanvasChanged ||
-                                        ordersChanged ||
-                                        incomingChanged;
-
-                                    if (ordersChanged || voyageChanged)
-                                    {
-                                        _hasCompletedSessionOrderScan = false;
-                                    }
-
-                                    if (watchedChanged)
-                                    {
-                                        SetupWatchers();
-                                    }
-                                    else if (voyageChanged)
-                                    {
-                                        TriggerBackgroundOrderIndexWarmup();
-                                    }
-
-                                    var hist = LabEngine.ReadHistoryRecordsFromFile(LabEngine.GetUnifiedHistoryFilePath(_config));
-                                    int nextCanvas = ComputeNextCanvasNumber();
-                                    List<object>? hubOrders = hubCanvasChanged ? ScanHubCanvasOrders() : null;
-                                    string? latestOrder = downloadsChanged ? DetectLatestDownloadFolder() : null;
-
-                                    PostEvent("configChanged", new
-                                    {
-                                        config = SerializeConfigForUi(_config),
-                                        history = hist,
-                                        nextCanvasNumber = nextCanvas,
-                                        hubCanvasOrders = hubOrders,
-                                        lastOrderText = latestOrder
-                                    });
+                                    _hasCompletedSessionOrderScan = false;
                                 }
-                                catch { }
-                            }, null, 350, Timeout.Infinite);
+
+                                if (watchedChanged)
+                                {
+                                    SetupWatchers();
+                                }
+                                else if (voyageChanged)
+                                {
+                                    TriggerBackgroundOrderIndexWarmup();
+                                }
+
+                                var hist = LabEngine.ReadHistoryRecordsFromFile(LabEngine.GetUnifiedHistoryFilePath(_config));
+                                int nextCanvas = ComputeNextCanvasNumber();
+                                List<object>? hubOrders = hubCanvasChanged ? ScanHubCanvasOrders() : null;
+                                string? latestOrder = downloadsChanged ? DetectLatestDownloadFolder() : null;
+
+                                PostEvent("configChanged", new
+                                {
+                                    config = SerializeConfigForUi(_config),
+                                    history = hist,
+                                    nextCanvasNumber = nextCanvas,
+                                    hubCanvasOrders = hubOrders,
+                                    lastOrderText = latestOrder
+                                });
+                            }, 350);
                         };
                         _masterSyncWatcher.Changed += onMasterChange;
                         _masterSyncWatcher.Created += onMasterChange;
@@ -3218,6 +3621,7 @@ namespace LabTools
                     {
                         _downloadsWatcher = new FileSystemWatcher(_config.DownloadsFolder)
                         {
+                            InternalBufferSize = 32768,
                             NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.CreationTime,
                             IncludeSubdirectories = false,
                             EnableRaisingEvents = true
@@ -3234,56 +3638,10 @@ namespace LabTools
                 catch { }
 
                 // 3. Printshop folder watcher (Next Canvas No.)
-                try
-                {
-                    if (!string.IsNullOrWhiteSpace(_config.PrintshopFolder) && Directory.Exists(_config.PrintshopFolder))
-                    {
-                        _printshopWatcher = new FileSystemWatcher(_config.PrintshopFolder)
-                        {
-                            NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime,
-                            EnableRaisingEvents = true
-                        };
-                        FileSystemEventHandler onCanvasChange = (_, _) =>
-                        {
-                            _canvasRefreshDebounce?.Dispose();
-                            _canvasRefreshDebounce = new System.Threading.Timer(_ =>
-                            {
-                                PostEvent("nextCanvasUpdated", new { nextCanvasNumber = ComputeNextCanvasNumber() });
-                            }, null, 300, Timeout.Infinite);
-                        };
-                        _printshopWatcher.Created += onCanvasChange;
-                        _printshopWatcher.Deleted += onCanvasChange;
-                        _printshopWatcher.Renamed += (_, _) => onCanvasChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.PrintshopFolder, ""));
-                        _printshopWatcher.Error += (_, _) => onCanvasChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.PrintshopFolder, ""));
-                    }
-                }
-                catch { }
+                AttachPrintshopWatcherLocked();
 
                 // 4. HubApp Canvas watcher
-                try
-                {
-                    if (!string.IsNullOrWhiteSpace(_config.HubAppCanvasFolder) && Directory.Exists(_config.HubAppCanvasFolder))
-                    {
-                        _hubCanvasWatcher = new FileSystemWatcher(_config.HubAppCanvasFolder)
-                        {
-                            NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite,
-                            EnableRaisingEvents = true
-                        };
-                        FileSystemEventHandler onHubChange = (_, _) =>
-                        {
-                            _hubRefreshDebounce?.Dispose();
-                            _hubRefreshDebounce = new System.Threading.Timer(_ =>
-                            {
-                                PostEvent("hubCanvasUpdated", new { items = ScanHubCanvasOrders() });
-                            }, null, 350, Timeout.Infinite);
-                        };
-                        _hubCanvasWatcher.Created += onHubChange;
-                        _hubCanvasWatcher.Deleted += onHubChange;
-                        _hubCanvasWatcher.Renamed += (_, _) => onHubChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.HubAppCanvasFolder, ""));
-                        _hubCanvasWatcher.Error += (_, _) => onHubChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.HubAppCanvasFolder, ""));
-                    }
-                }
-                catch { }
+                AttachHubCanvasWatcherLocked();
 
                 // 5. Processed Orders recursive *.txt watcher + one-time background index warmup (exact v3.92)
                 SetupOrdersIndexWatcher();
@@ -3291,6 +3649,101 @@ namespace LabTools
                 // 6. Live Incoming Orders capture watcher + lightweight 300ms SMB poller
                 SetupIncomingOrdersWatcher();
             }
+        }
+
+        private void EnsurePrintshopAndHubWatchersAttached()
+        {
+            lock (_watcherLock)
+            {
+                if (_isDisposing) return;
+                string desiredPrintshop = NormalizeFolderForCompare(_config.PrintshopFolder);
+                if (!string.IsNullOrEmpty(desiredPrintshop) && Directory.Exists(_config.PrintshopFolder))
+                {
+                    if (_printshopWatcher == null ||
+                        !string.Equals(NormalizeFolderForCompare(_printshopWatcher.Path), desiredPrintshop, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _printshopWatcher?.Dispose();
+                        _printshopWatcher = null;
+                        AttachPrintshopWatcherLocked();
+                    }
+                }
+
+                string desiredHub = NormalizeFolderForCompare(_config.HubAppCanvasFolder);
+                if (!string.IsNullOrEmpty(desiredHub) && Directory.Exists(_config.HubAppCanvasFolder))
+                {
+                    if (_hubCanvasWatcher == null ||
+                        !string.Equals(NormalizeFolderForCompare(_hubCanvasWatcher.Path), desiredHub, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _hubCanvasWatcher?.Dispose();
+                        _hubCanvasWatcher = null;
+                        AttachHubCanvasWatcherLocked();
+                    }
+                }
+            }
+        }
+
+        private void AttachPrintshopWatcherLocked()
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(_config.PrintshopFolder) && Directory.Exists(_config.PrintshopFolder))
+                {
+                    _printshopWatcher = new FileSystemWatcher(_config.PrintshopFolder)
+                    {
+                        InternalBufferSize = 65536,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite | NotifyFilters.Size,
+                        EnableRaisingEvents = true
+                    };
+                    FileSystemEventHandler onCanvasChange = (_, _) =>
+                    {
+                        ScheduleWatcherDebounce(ref _canvasRefreshDebounce, () =>
+                        {
+                            if (TryScanPrintshopIfChanged(out int nextCanvas))
+                            {
+                                PostEvent("nextCanvasUpdated", new { nextCanvasNumber = nextCanvas });
+                            }
+                        }, 300);
+                    };
+                    _printshopWatcher.Created += onCanvasChange;
+                    _printshopWatcher.Deleted += onCanvasChange;
+                    _printshopWatcher.Changed += onCanvasChange;
+                    _printshopWatcher.Renamed += (_, _) => onCanvasChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.PrintshopFolder, ""));
+                    _printshopWatcher.Error += (_, _) => onCanvasChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.PrintshopFolder, ""));
+                }
+            }
+            catch { }
+        }
+
+        private void AttachHubCanvasWatcherLocked()
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(_config.HubAppCanvasFolder) && Directory.Exists(_config.HubAppCanvasFolder))
+                {
+                    _hubCanvasWatcher = new FileSystemWatcher(_config.HubAppCanvasFolder)
+                    {
+                        InternalBufferSize = 65536,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite | NotifyFilters.Size,
+                        EnableRaisingEvents = true
+                    };
+                    FileSystemEventHandler onHubChange = (_, _) =>
+                    {
+                        ScheduleWatcherDebounce(ref _hubRefreshDebounce, () =>
+                        {
+                            if (TryScanHubCanvasIfChanged(out List<object> items))
+                            {
+                                PostEvent("hubCanvasUpdated", new { items });
+                            }
+                        }, 400);
+                    };
+                    _hubCanvasWatcher.Created += onHubChange;
+                    _hubCanvasWatcher.Changed += onHubChange;
+                    _hubCanvasWatcher.Deleted += onHubChange;
+                    _hubCanvasWatcher.Renamed += (_, _) => onHubChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.HubAppCanvasFolder, ""));
+                    _hubCanvasWatcher.Error += (_, _) => onHubChange(this, new FileSystemEventArgs(WatcherChangeTypes.Changed, _config.HubAppCanvasFolder, ""));
+                }
+            }
+            catch { }
         }
 
         private void SetupOrdersIndexWatcher()
@@ -3451,19 +3904,13 @@ namespace LabTools
 
         private void ScheduleSaveIncomingOrdersCache()
         {
-            if (_isDisposing) return;
-            try
+            ScheduleWatcherDebounce(ref _incomingSaveDebounce, () =>
             {
-                _incomingSaveDebounce?.Dispose();
-                _incomingSaveDebounce = new System.Threading.Timer(_ =>
-                {
-                    SaveIncomingOrdersCacheToDisk();
-                }, null, 1200, Timeout.Infinite);
-            }
-            catch { }
+                SaveIncomingOrdersCacheToDisk(includeSharedNetworkMirror: true);
+            }, 1200);
         }
 
-        private void SaveIncomingOrdersCacheToDisk()
+        private void SaveIncomingOrdersCacheToDisk(bool includeSharedNetworkMirror = true)
         {
             lock (_incomingDiskLock)
             {
@@ -3475,10 +3922,10 @@ namespace LabTools
                         ? cutoff.Value.AddDays(-14).ToUniversalTime().Ticks
                         : DateTime.UtcNow.AddDays(-21).Ticks;
 
-                    // Merge any records written by other lab PCs before saving back
                     string sharedPath = GetSharedIncomingOrdersCachePath(currentVoyage);
-                    if (File.Exists(sharedPath))
+                    if (includeSharedNetworkMirror && File.Exists(sharedPath))
                     {
+                        // Merge any records written by other lab PCs before saving back
                         MergeIncomingOrdersFromJsonFile(sharedPath);
                     }
 
@@ -3489,12 +3936,26 @@ namespace LabTools
 
                     string localPath = GetLocalIncomingOrdersCachePath();
                     string localTmp = localPath + ".tmp";
-                    string localJson = JsonSerializer.Serialize(allRecent, JsonOptions);
-                    File.WriteAllText(localTmp, localJson, Encoding.UTF8);
-                    if (File.Exists(localPath)) File.Delete(localPath);
-                    File.Move(localTmp, localPath);
+                    bool localMoved = false;
+                    try
+                    {
+                        string localJson = JsonSerializer.Serialize(allRecent, JsonOptions);
+                        File.WriteAllText(localTmp, localJson, Encoding.UTF8);
+                        if (File.Exists(localPath)) File.Delete(localPath);
+                        File.Move(localTmp, localPath);
+                        localMoved = true;
+                    }
+                    finally
+                    {
+                        if (!localMoved)
+                        {
+                            try { if (File.Exists(localTmp)) File.Delete(localTmp); } catch { }
+                        }
+                    }
 
-                    // Save compact per-voyage shared hidden mirror in Master Sync folder
+                    if (!includeSharedNetworkMirror) return;
+
+                    // Save compact per-voyage shared hidden mirror in Master Sync folder with retry & guaranteed .tmp cleanup
                     var voyageItems = allRecent
                         .Where(v => string.IsNullOrWhiteSpace(v.Voyage) ||
                                     v.Voyage.Equals(currentVoyage, StringComparison.OrdinalIgnoreCase) ||
@@ -3506,13 +3967,51 @@ namespace LabTools
                     {
                         string sharedTmp = sharedPath + "." + Environment.MachineName + ".tmp";
                         string sharedJson = JsonSerializer.Serialize(voyageItems, JsonOptions);
-                        AppConfig.ClearHiddenAttributesForWrite(sharedTmp);
-                        File.WriteAllText(sharedTmp, sharedJson, Encoding.UTF8);
-                        AppConfig.ClearHiddenAttributesForWrite(sharedPath);
-                        if (File.Exists(sharedPath)) File.Delete(sharedPath);
-                        File.Move(sharedTmp, sharedPath);
-                        AppConfig.ApplySuperHiddenAttributes(sharedPath);
-                        _lastSharedIncomingWriteTicks = File.GetLastWriteTimeUtc(sharedPath).Ticks;
+                        bool sharedMoved = false;
+                        try
+                        {
+                            for (int attempt = 1; attempt <= 4; attempt++)
+                            {
+                                try
+                                {
+                                    AppConfig.ClearHiddenAttributesForWrite(sharedTmp);
+                                    File.WriteAllText(sharedTmp, sharedJson, Encoding.UTF8);
+                                    AppConfig.ApplySuperHiddenAttributes(sharedTmp);
+                                    AppConfig.ClearHiddenAttributesForWrite(sharedPath);
+                                    if (File.Exists(sharedPath)) File.Delete(sharedPath);
+                                    AppConfig.ClearHiddenAttributesForWrite(sharedTmp);
+                                    File.Move(sharedTmp, sharedPath);
+                                    sharedMoved = true;
+                                    AppConfig.ApplySuperHiddenAttributes(sharedPath);
+                                    _lastSharedIncomingWriteTicks = File.GetLastWriteTimeUtc(sharedPath).Ticks;
+                                    break;
+                                }
+                                catch (IOException) when (attempt < 4)
+                                {
+                                    Thread.Sleep(120 * attempt);
+                                }
+                                catch (UnauthorizedAccessException) when (attempt < 4)
+                                {
+                                    AppConfig.ClearHiddenAttributesForWrite(sharedPath);
+                                    Thread.Sleep(120 * attempt);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (!sharedMoved)
+                            {
+                                try
+                                {
+                                    if (File.Exists(sharedTmp))
+                                    {
+                                        AppConfig.ClearHiddenAttributesForWrite(sharedTmp);
+                                        File.Delete(sharedTmp);
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
                     }
                 }
                 catch { }
@@ -3618,11 +4117,19 @@ namespace LabTools
         private void PollIncomingOrdersFolderOnce(string incomingDir)
         {
             if (_isDisposing) return;
+            long nowUtcTicks = DateTime.UtcNow.Ticks;
+            if (nowUtcTicks < Interlocked.Read(ref _incomingOfflineUntilUtcTicks)) return;
             if (Interlocked.CompareExchange(ref _incomingPollBusy, 1, 0) != 0) return;
 
             try
             {
-                if (!Directory.Exists(incomingDir)) return;
+                if (!Directory.Exists(incomingDir))
+                {
+                    // Gently back off 5s only while the network folder is offline/missing; resumes 300ms immediately once back
+                    Interlocked.Exchange(ref _incomingOfflineUntilUtcTicks, DateTime.UtcNow.AddSeconds(5).Ticks);
+                    return;
+                }
+                Interlocked.Exchange(ref _incomingOfflineUntilUtcTicks, 0);
 
                 foreach (string file in Directory.EnumerateFiles(incomingDir, "*.txt", SearchOption.TopDirectoryOnly))
                 {
@@ -3648,7 +4155,10 @@ namespace LabTools
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                Interlocked.Exchange(ref _incomingOfflineUntilUtcTicks, DateTime.UtcNow.AddSeconds(5).Ticks);
+            }
             finally
             {
                 Interlocked.Exchange(ref _incomingPollBusy, 0);
@@ -3663,6 +4173,7 @@ namespace LabTools
                 _incomingOrdersWatcher = null;
                 _incomingPollTimer?.Dispose();
                 _incomingPollTimer = null;
+                Interlocked.Exchange(ref _incomingOfflineUntilUtcTicks, 0);
 
                 string currentVoyage = LabEngine.GetNetworkVoyage(_config);
                 _ = Task.Run(() => EnsureIncomingOrdersLoaded(refreshSharedIfChanged: true, currentVoyage));
@@ -3740,6 +4251,7 @@ namespace LabTools
             _masterReloadDebounce?.Dispose();
             _hubRefreshDebounce?.Dispose();
             _canvasRefreshDebounce?.Dispose();
+            _canvasFocusDebounce?.Dispose();
             _incomingPollTimer?.Dispose();
             _incomingSaveDebounce?.Dispose();
             _masterSyncWatcher?.Dispose();
@@ -3751,6 +4263,7 @@ namespace LabTools
             _masterReloadDebounce = null;
             _hubRefreshDebounce = null;
             _canvasRefreshDebounce = null;
+            _canvasFocusDebounce = null;
             _incomingPollTimer = null;
             _incomingSaveDebounce = null;
             _masterSyncWatcher = null;

@@ -237,6 +237,233 @@ function deduplicateOrdersKeepLowestId(orders: CabinOrderInfo[]): CabinOrderInfo
   );
 }
 
+function areHubCanvasListsEqual(a: HubCanvasItem[], b: HubCanvasItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      (a[i].PreviewUrl || '') !== (b[i].PreviewUrl || '') ||
+      a[i].FileName !== b[i].FileName
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const HUB_THUMB_RETRY_DELAYS_MS = [450, 1000, 2000];
+
+function toNativeThumbUrl(src: string): string {
+  if (!src.startsWith('https://labtools.local/local-photo')) return src;
+  if (/(?:[?&])thumb=1(?:&|$)/i.test(src)) return src;
+  return `${src}${src.includes('?') ? '&' : '?'}thumb=1`;
+}
+
+const HubCanvasThumb: React.FC<{ src?: string; alt: string }> = React.memo(({ src, alt }) => {
+  const [attempt, setAttempt] = useState(0);
+  const [waitingRetry, setWaitingRetry] = useState(false);
+  const [exhausted, setExhausted] = useState(false);
+  const retryTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (retryTimerRef.current) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setAttempt(0);
+    setWaitingRetry(false);
+    setExhausted(false);
+    return () => {
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [src]);
+
+  if (!src || waitingRetry || exhausted) {
+    return (
+      <div className="w-[40px] h-[30px] rounded-[3px] bg-[#18191D] border border-zinc-600 overflow-hidden shrink-0 flex items-center justify-center">
+        <ImageIcon size={13} className="text-zinc-500" />
+      </div>
+    );
+  }
+
+  const thumbBase = toNativeThumbUrl(src);
+  const effectiveSrc =
+    attempt === 0
+      ? thumbBase
+      : `${thumbBase}${thumbBase.includes('?') ? '&' : '?'}r=${attempt}`;
+
+  return (
+    <div className="w-[40px] h-[30px] rounded-[3px] bg-[#18191D] border border-zinc-600 overflow-hidden shrink-0 flex items-center justify-center">
+      <img
+        src={effectiveSrc}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => {
+          if (attempt < HUB_THUMB_RETRY_DELAYS_MS.length) {
+            const delay = HUB_THUMB_RETRY_DELAYS_MS[attempt];
+            setWaitingRetry(true);
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              setAttempt((a) => a + 1);
+              setWaitingRetry(false);
+            }, delay);
+          } else {
+            setExhausted(true);
+          }
+        }}
+        className="w-full h-full object-cover"
+      />
+    </div>
+  );
+});
+
+interface FileQueueRowProps {
+  item: FileItem;
+  isSelected: boolean;
+  accentBlue: string;
+  textPrimary: string;
+  onSelect: (item: FileItem) => void;
+  onToggleChecked: (id: string, checked: boolean) => void;
+}
+
+const FileQueueRow: React.FC<FileQueueRowProps> = React.memo(
+  ({ item, isSelected, accentBlue, textPrimary, onSelect, onToggleChecked }) => (
+    <div
+      onClick={() => onSelect(item)}
+      className="h-[26px] px-2 rounded-[5px] mb-[1px] flex items-center gap-2 cursor-pointer text-[11.5px] font-mono font-medium transition-colors"
+      style={{
+        backgroundColor: isSelected ? accentBlue : 'transparent',
+        color: isSelected ? '#FFFFFF' : textPrimary,
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={item.Checked}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => onToggleChecked(item.id, e.target.checked)}
+        className="cursor-pointer shrink-0 w-[14px] h-[14px] accent-[#1884F7]"
+      />
+      <span className="truncate">{item.FileName}</span>
+    </div>
+  )
+);
+
+interface CabinOrderRowProps {
+  order: CabinOrderInfo;
+  isSelected: boolean;
+  accentBlue: string;
+  textPrimary: string;
+  textAccentHeader: string;
+  onSelect: (order: CabinOrderInfo) => void;
+  onOpenViewer: (order: CabinOrderInfo) => void;
+}
+
+const CabinOrderRow: React.FC<CabinOrderRowProps> = React.memo(
+  ({
+    order,
+    isSelected,
+    accentBlue,
+    textPrimary,
+    textAccentHeader,
+    onSelect,
+    onOpenViewer,
+  }) => {
+    const sizeLabel = getCabinOrderTileSizeLabel(order);
+    return (
+      <div
+        onClick={() => onSelect(order)}
+        onDoubleClick={() => onOpenViewer(order)}
+        title="Double-click to view & select photos"
+        className="px-2 h-[26px] rounded-[5px] mb-[1px] flex items-center justify-between gap-2 cursor-pointer text-[11.5px]"
+        style={{
+          backgroundColor: isSelected ? accentBlue : 'transparent',
+          color: isSelected ? '#FFFFFF' : textPrimary,
+        }}
+      >
+        <span className="font-mono font-bold shrink-0">#{order.OrderId}</span>
+        <span
+          className="text-[11px] font-semibold truncate"
+          style={{
+            color: isSelected ? '#FFFFFF' : textAccentHeader,
+          }}
+        >
+          {order.FilePaths.length} photo
+          {order.FilePaths.length === 1 ? '' : 's'}
+          {sizeLabel ? ` • ${sizeLabel}` : ''}
+        </span>
+      </div>
+    );
+  }
+);
+
+interface HubCanvasOrderRowProps {
+  item: HubCanvasItem;
+  isSelected: boolean;
+  accentBlue: string;
+  cardBorderColor: string;
+  textPrimary: string;
+  textSecondary: string;
+  textAccentHeader: string;
+  onSelect: (item: HubCanvasItem) => void;
+  onDoubleClickPost: (item: HubCanvasItem) => void;
+}
+
+const HubCanvasOrderRow: React.FC<HubCanvasOrderRowProps> = React.memo(
+  ({
+    item,
+    isSelected,
+    accentBlue,
+    cardBorderColor,
+    textPrimary,
+    textSecondary,
+    textAccentHeader,
+    onSelect,
+    onDoubleClickPost,
+  }) => (
+    <div
+      onClick={() => onSelect(item)}
+      onDoubleClick={() => onDoubleClickPost(item)}
+      title="Double-click to post canvas order"
+      className="px-2 py-1 flex items-center gap-2 cursor-pointer border-b last:border-b-0"
+      style={{
+        backgroundColor: isSelected ? accentBlue : 'transparent',
+        borderColor: cardBorderColor,
+        color: isSelected ? '#FFFFFF' : textPrimary,
+      }}
+    >
+      <HubCanvasThumb src={item.PreviewUrl} alt={item.PhotoName} />
+      <div className="flex-1 min-w-0 leading-tight">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[11.5px] font-bold truncate">
+            Cabin {item.Cabin || '?'} • {item.CanvasSize}
+          </span>
+          <span
+            className="text-[10.5px] font-bold shrink-0"
+            style={{
+              color: isSelected ? '#FFFFFF' : textAccentHeader,
+            }}
+          >
+            [{item.Seller}]
+          </span>
+        </div>
+        <div
+          className="text-[10.5px] truncate mt-0.5"
+          style={{
+            color: isSelected ? '#E1EEFF' : textSecondary,
+          }}
+        >
+          {item.PhotoName}
+        </div>
+      </div>
+    </div>
+  )
+);
+
 interface NativeInitResponse {
   config: AppConfig;
   nextCanvasNumber: number;
@@ -322,17 +549,18 @@ export default function App() {
     [config.IsDarkModePreference]
   );
 
-  // Virtual seeded photo catalog & processed orders
+  // Virtual seeded photo catalog & processed orders (only used in standalone web preview; desktop uses native C# filesystem)
   const [photoCatalog, setPhotoCatalog] = useState<VirtualPhotoAsset[]>(() =>
-    getSeededPhotoCatalog(config.PrintedFolder, config.DownloadsFolder)
+    isWebView2Host() ? [] : getSeededPhotoCatalog(config.PrintedFolder, config.DownloadsFolder)
   );
   const processedOrders = useMemo(
-    () => getSeededCabinOrders(config.PrintedFolder, config.OrdersFolder),
+    () => (isWebView2Host() ? [] : getSeededCabinOrders(config.PrintedFolder, config.OrdersFolder)),
     [config.PrintedFolder, config.OrdersFolder]
   );
 
-  // Voyage History persisted by voyage code
+  // Voyage History persisted by voyage code (desktop mode hydrates live voyage history from native host)
   const [historyByVoyage, setHistoryByVoyage] = useState<Record<string, HistoryRecord[]>>(() => {
+    if (isWebView2Host()) return {};
     try {
       const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
       if (raw) return JSON.parse(raw) as Record<string, HistoryRecord[]>;
@@ -342,8 +570,9 @@ export default function App() {
     return { [config.CurrentVoyage]: getSeededHistoryRecords() };
   });
 
-  // HubApp Canvas Orders
+  // HubApp Canvas Orders — desktop mode reflects live folder contents (never stale localStorage)
   const [hubCanvasOrders, setHubCanvasOrders] = useState<HubCanvasItem[]>(() => {
+    if (isWebView2Host()) return [];
     try {
       const raw = localStorage.getItem(HUB_CANVAS_STORAGE_KEY);
       if (raw) return JSON.parse(raw) as HubCanvasItem[];
@@ -353,8 +582,9 @@ export default function App() {
     return getSeededHubCanvasOrders(config.HubAppCanvasFolder);
   });
 
-  // Next Canvas Number
+  // Next Canvas Number — desktop mode always reflects live Printshop folder contents (never stale localStorage)
   const [nextCanvasNumber, setNextCanvasNumber] = useState<number>(() => {
+    if (isWebView2Host()) return 1;
     try {
       const raw = localStorage.getItem(NEXT_CANVAS_STORAGE_KEY);
       const parsed = raw ? parseInt(raw, 10) : 1;
@@ -444,6 +674,12 @@ export default function App() {
   });
   foldersRef.current.printed = config.PrintedFolder;
   foldersRef.current.downloads = config.DownloadsFolder;
+  const filesRef = useRef<FileItem[]>(files);
+  filesRef.current = files;
+  const hubCanvasOrdersRef = useRef<HubCanvasItem[]>(hubCanvasOrders);
+  hubCanvasOrdersRef.current = hubCanvasOrders;
+  const photoCatalogRef = useRef<VirtualPhotoAsset[]>(photoCatalog);
+  photoCatalogRef.current = photoCatalog;
   const skipNextNativeSaveRef = useRef<boolean>(true);
   const nativeInitDoneRef = useRef<boolean>(false);
 
@@ -535,10 +771,12 @@ export default function App() {
           }));
         }
         if (typeof obj.nextCanvasNumber === 'number' && obj.nextCanvasNumber > 0) {
-          setNextCanvasNumber(obj.nextCanvasNumber);
+          const nextNum = obj.nextCanvasNumber;
+          setNextCanvasNumber((prev) => (prev === nextNum ? prev : nextNum));
         }
         if (Array.isArray(obj.hubCanvasOrders)) {
-          setHubCanvasOrders(obj.hubCanvasOrders as HubCanvasItem[]);
+          const nextHub = obj.hubCanvasOrders as HubCanvasItem[];
+          setHubCanvasOrders((prev) => (areHubCanvasListsEqual(prev, nextHub) ? prev : nextHub));
         }
         if (typeof obj.lastOrderText === 'string' && obj.lastOrderText) {
           setLastOrderText(obj.lastOrderText);
@@ -552,12 +790,14 @@ export default function App() {
           orderFlashTimerRef.current = null;
         }, 6000);
       } else if (eventName === 'hubCanvasUpdated' && Array.isArray(obj.items)) {
-        setHubCanvasOrders(obj.items as HubCanvasItem[]);
+        const nextHub = obj.items as HubCanvasItem[];
+        setHubCanvasOrders((prev) => (areHubCanvasListsEqual(prev, nextHub) ? prev : nextHub));
       } else if (
         eventName === 'nextCanvasUpdated' &&
         typeof obj.nextCanvasNumber === 'number'
       ) {
-        setNextCanvasNumber(obj.nextCanvasNumber);
+        const nextNum = obj.nextCanvasNumber;
+        setNextCanvasNumber((prev) => (prev === nextNum ? prev : nextNum));
       } else if (eventName === 'progress') {
         const pct = typeof obj.percent === 'number' ? obj.percent : 0;
         const visible = Boolean(obj.visible);
@@ -593,6 +833,56 @@ export default function App() {
       active = false;
       window.clearTimeout(fallbackReadyTimer);
       unsub();
+    };
+  }, [isNativeDesktop]);
+
+  // Debounced background folder metadata check on window focus (skips re-render when unchanged)
+  useEffect(() => {
+    if (!isNativeDesktop) return;
+    let debounceTimer: number | null = null;
+    let inFlight = false;
+
+    const scheduleRefresh = () => {
+      if (!nativeInitDoneRef.current) return;
+      if (document.visibilityState === 'hidden') return;
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (inFlight || document.visibilityState === 'hidden') return;
+        inFlight = true;
+        invokeNative<{
+          unchanged?: boolean;
+          nextCanvasNumber?: number | null;
+          hubCanvasOrders?: HubCanvasItem[] | null;
+        }>('refreshCanvasState', {})
+          .then((res) => {
+            if (!res || res.unchanged) return;
+            if (typeof res.nextCanvasNumber === 'number' && res.nextCanvasNumber > 0) {
+              const nextNum = res.nextCanvasNumber;
+              setNextCanvasNumber((prev) => (prev === nextNum ? prev : nextNum));
+            }
+            if (Array.isArray(res.hubCanvasOrders)) {
+              const nextHub = res.hubCanvasOrders;
+              setHubCanvasOrders((prev) =>
+                areHubCanvasListsEqual(prev, nextHub) ? prev : nextHub
+              );
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            inFlight = false;
+          });
+      }, 280);
+    };
+
+    window.addEventListener('focus', scheduleRefresh);
+    document.addEventListener('visibilitychange', scheduleRefresh);
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      window.removeEventListener('focus', scheduleRefresh);
+      document.removeEventListener('visibilitychange', scheduleRefresh);
     };
   }, [isNativeDesktop]);
 
@@ -762,17 +1052,18 @@ export default function App() {
 
   const resolvePreviewUrlForPath = useCallback(
     (fullPath: string, cabinHint?: string): string | undefined => {
+      const lowerFull = fullPath.toLowerCase();
       const fileName = getFileNameFromPath(fullPath).toLowerCase();
-      const queueMatch = files.find(
+      const queueMatch = filesRef.current.find(
         (f) =>
-          f.FullPath.toLowerCase() === fullPath.toLowerCase() ||
+          f.FullPath.toLowerCase() === lowerFull ||
           f.FileName.toLowerCase() === fileName
       );
       if (queueMatch?.PreviewUrl) return queueMatch.PreviewUrl;
 
-      const hubMatch = hubCanvasOrders.find(
+      const hubMatch = hubCanvasOrdersRef.current.find(
         (h) =>
-          h.FullPath.toLowerCase() === fullPath.toLowerCase() ||
+          h.FullPath.toLowerCase() === lowerFull ||
           h.FileName.toLowerCase() === fileName
       );
       if (hubMatch?.PreviewUrl) return hubMatch.PreviewUrl;
@@ -781,15 +1072,48 @@ export default function App() {
         return toNativePhotoUrl(fullPath, cabinHint);
       }
 
-      const catalogMatch = photoCatalog.find(
+      const catalogMatch = photoCatalogRef.current.find(
         (p) =>
-          p.fullPath.toLowerCase() === fullPath.toLowerCase() ||
+          p.fullPath.toLowerCase() === lowerFull ||
           p.fileName.toLowerCase() === fileName
       );
       return catalogMatch?.previewUrl;
     },
-    [photoCatalog, files, hubCanvasOrders, isNativeDesktop]
+    [isNativeDesktop]
   );
+
+  const handleSelectFileRow = useCallback((item: FileItem) => {
+    setSelectedFileId(item.id);
+    setPreviewUrl(item.PreviewUrl || null);
+    setPreviewLabel(item.FileName);
+  }, []);
+
+  const handleToggleFileChecked = useCallback((id: string, checked: boolean) => {
+    setFiles((prev) =>
+      prev.map((f) => (f.id === id ? { ...f, Checked: checked } : f))
+    );
+  }, []);
+
+  const handleSelectCabinOrderRow = useCallback((order: CabinOrderInfo) => {
+    setSelectedCabinOrderId(order.OrderId);
+    setStatusMessage(
+      `Selected Order ${order.OrderId} (${order.FilePaths.length} photos) - Double-click to view & select photos.`
+    );
+  }, []);
+
+  const handleOpenCabinOrderViewer = useCallback((order: CabinOrderInfo) => {
+    setViewerOrder(order);
+  }, []);
+
+  const handleSelectHubCanvasRow = useCallback((item: HubCanvasItem) => {
+    setSelectedHubId(item.id);
+    setPreviewLoadFailed(false);
+    setPreviewUrl(item.PreviewUrl || null);
+    setPreviewLabel(item.FileName);
+    setStatusMessage(
+      `HubApp Canvas: Cabin ${item.Cabin} • ${item.CanvasSize} • ${item.PhotoName} (${item.Seller}) - Double-click to post.`
+    );
+  }, []);
 
   const allocateOrderId = useCallback((): string => {
     let nextId = Math.max(6000000, config.LastOrderId) + 1;
@@ -835,11 +1159,23 @@ export default function App() {
     setPrintQty(1);
   }, []);
 
-  // Pre-built O(1) lookup indexes keeping search rules 100% unchanged and instantaneous
+  // Pre-built O(1) lookup indexes for web preview (skipped in native desktop mode where C# handles all searches)
   const searchIndexes = useMemo(() => {
     const byCabin = new Map<string, VirtualPhotoAsset[]>();
     const byFileBase = new Map<string, VirtualPhotoAsset[]>();
     const byFileName = new Map<string, VirtualPhotoAsset[]>();
+    const processedOrderById = new Map<string, CabinOrderInfo>();
+    const historyOrderById = new Map<string, HistoryRecord>();
+
+    if (isNativeDesktop) {
+      return {
+        byCabin,
+        byFileBase,
+        byFileName,
+        processedOrderById,
+        historyOrderById,
+      };
+    }
 
     for (const p of photoCatalog) {
       const cabinKey = p.cabin.toLowerCase();
@@ -858,12 +1194,10 @@ export default function App() {
       else byFileBase.set(baseKey, [p]);
     }
 
-    const processedOrderById = new Map<string, CabinOrderInfo>();
     for (const o of processedOrders) {
       processedOrderById.set(o.OrderId.toLowerCase(), o);
     }
 
-    const historyOrderById = new Map<string, HistoryRecord>();
     for (const r of currentVoyageRecords) {
       historyOrderById.set(r.OrderId.toLowerCase(), r);
     }
@@ -875,7 +1209,7 @@ export default function App() {
       processedOrderById,
       historyOrderById,
     };
-  }, [photoCatalog, processedOrders, currentVoyageRecords]);
+  }, [isNativeDesktop, photoCatalog, processedOrders, currentVoyageRecords]);
 
   // ========================================================================
   // SEARCH ENGINE (Cabin, Order ID, or Photo Filename — Instant Indexed)
@@ -3054,42 +3388,17 @@ export default function App() {
                       </span>
                     </div>
                   ) : (
-                    files.map((item) => {
-                      const isSelected = item.id === selectedFileId;
-                      return (
-                        <div
-                          key={item.id}
-                          onClick={() => {
-                            setSelectedFileId(item.id);
-                            setPreviewUrl(item.PreviewUrl || null);
-                            setPreviewLabel(item.FileName);
-                          }}
-                          className="h-[26px] px-2 rounded-[5px] mb-[1px] flex items-center gap-2 cursor-pointer text-[11.5px] font-mono font-medium transition-colors"
-                          style={{
-                            backgroundColor: isSelected
-                              ? palette.accentBlue
-                              : 'transparent',
-                            color: isSelected ? '#FFFFFF' : palette.textPrimary,
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={item.Checked}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setFiles((prev) =>
-                                prev.map((f) =>
-                                  f.id === item.id ? { ...f, Checked: checked } : f
-                                )
-                              );
-                            }}
-                            className="cursor-pointer shrink-0 w-[14px] h-[14px] accent-[#1884F7]"
-                          />
-                          <span className="truncate">{item.FileName}</span>
-                        </div>
-                      );
-                    })
+                    files.map((item) => (
+                      <FileQueueRow
+                        key={item.id}
+                        item={item}
+                        isSelected={item.id === selectedFileId}
+                        accentBlue={palette.accentBlue}
+                        textPrimary={palette.textPrimary}
+                        onSelect={handleSelectFileRow}
+                        onToggleChecked={handleToggleFileChecked}
+                      />
+                    ))
                   )}
                 </div>
 
@@ -3602,6 +3911,7 @@ export default function App() {
                   <img
                     src={previewUrl}
                     alt={previewLabel || 'Live Photo Preview'}
+                    decoding="async"
                     onError={() => setPreviewLoadFailed(true)}
                     className="w-full h-full object-contain"
                   />
@@ -3610,7 +3920,23 @@ export default function App() {
                     No preview image available
                   </span>
                 ) : (
-                  <IdleLogoCanvas />
+                  <IdleLogoCanvas
+                    paused={
+                      showSplash ||
+                      !!prompt ||
+                      historyOpen ||
+                      settingsOpen ||
+                      helpOpen ||
+                      mediaSizesOpen ||
+                      templatesOpen ||
+                      importModalOpen ||
+                      !!viewerOrder ||
+                      !!borderQueue ||
+                      bananaGameOpen ||
+                      feedJaromeOpen ||
+                      christmasCameoOpen
+                    }
+                  />
                 )}
               </div>
             </LabCard>
@@ -3660,44 +3986,18 @@ export default function App() {
                     Enter a cabin (ex. 1234) and click &ldquo;Check Orders&rdquo;.
                   </div>
                 ) : (
-                  cabinOrders.map((order) => {
-                    const isSelected = selectedCabinOrderId === order.OrderId;
-                    return (
-                      <div
-                        key={order.OrderId}
-                        onClick={() => {
-                          setSelectedCabinOrderId(order.OrderId);
-                          setStatusMessage(
-                            `Selected Order ${order.OrderId} (${order.FilePaths.length} photos) - Double-click to view & select photos.`
-                          );
-                        }}
-                        onDoubleClick={() => setViewerOrder(order)}
-                        title="Double-click to view & select photos"
-                        className="px-2 h-[26px] rounded-[5px] mb-[1px] flex items-center justify-between gap-2 cursor-pointer text-[11.5px]"
-                        style={{
-                          backgroundColor: isSelected
-                            ? palette.accentBlue
-                            : 'transparent',
-                          color: isSelected ? '#FFFFFF' : palette.textPrimary,
-                        }}
-                      >
-                        <span className="font-mono font-bold shrink-0">#{order.OrderId}</span>
-                        <span
-                          className="text-[11px] font-semibold truncate"
-                          style={{
-                            color: isSelected ? '#FFFFFF' : palette.textAccentHeader,
-                          }}
-                        >
-                          {order.FilePaths.length} photo
-                          {order.FilePaths.length === 1 ? '' : 's'}
-                          {(() => {
-                            const sizeLabel = getCabinOrderTileSizeLabel(order);
-                            return sizeLabel ? ` • ${sizeLabel}` : '';
-                          })()}
-                        </span>
-                      </div>
-                    );
-                  })
+                  cabinOrders.map((order) => (
+                    <CabinOrderRow
+                      key={order.OrderId}
+                      order={order}
+                      isSelected={selectedCabinOrderId === order.OrderId}
+                      accentBlue={palette.accentBlue}
+                      textPrimary={palette.textPrimary}
+                      textAccentHeader={palette.textAccentHeader}
+                      onSelect={handleSelectCabinOrderRow}
+                      onOpenViewer={handleOpenCabinOrderViewer}
+                    />
+                  ))
                 )}
               </div>
             </LabCard>
@@ -3723,67 +4023,20 @@ export default function App() {
                     All HubApp canvas orders processed.
                   </div>
                 ) : (
-                  hubCanvasOrders.map((item) => {
-                    const isSelected = selectedHubId === item.id;
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => {
-                          setSelectedHubId(item.id);
-                          setPreviewUrl(item.PreviewUrl || null);
-                          setPreviewLabel(item.FileName);
-                          setStatusMessage(
-                            `HubApp Canvas: Cabin ${item.Cabin} • ${item.CanvasSize} • ${item.PhotoName} (${item.Seller}) - Double-click to post.`
-                          );
-                        }}
-                        onDoubleClick={() => handlePostHubCanvasItem(item)}
-                        title="Double-click to post canvas order"
-                        className="px-2 py-1 flex items-center gap-2 cursor-pointer border-b last:border-b-0"
-                        style={{
-                          backgroundColor: isSelected
-                            ? palette.accentBlue
-                            : 'transparent',
-                          borderColor: palette.cardBorderColor,
-                          color: isSelected ? '#FFFFFF' : palette.textPrimary,
-                        }}
-                      >
-                        <div className="w-[40px] h-[30px] rounded-[3px] bg-[#18191D] border border-zinc-600 overflow-hidden shrink-0">
-                          {item.PreviewUrl && (
-                            <img
-                              src={item.PreviewUrl}
-                              alt={item.PhotoName}
-                              className="w-full h-full object-cover"
-                            />
-                          )}
-                        </div>
-                        <div className="flex-1 min-w-0 leading-tight">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[11.5px] font-bold truncate">
-                              Cabin {item.Cabin || '?'} • {item.CanvasSize}
-                            </span>
-                            <span
-                              className="text-[10.5px] font-bold shrink-0"
-                              style={{
-                                color: isSelected
-                                  ? '#FFFFFF'
-                                  : palette.textAccentHeader,
-                              }}
-                            >
-                              [{item.Seller}]
-                            </span>
-                          </div>
-                          <div
-                            className="text-[10.5px] truncate mt-0.5"
-                            style={{
-                              color: isSelected ? '#E1EEFF' : palette.textSecondary,
-                            }}
-                          >
-                            {item.PhotoName}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
+                  hubCanvasOrders.map((item) => (
+                    <HubCanvasOrderRow
+                      key={item.id}
+                      item={item}
+                      isSelected={selectedHubId === item.id}
+                      accentBlue={palette.accentBlue}
+                      cardBorderColor={palette.cardBorderColor}
+                      textPrimary={palette.textPrimary}
+                      textSecondary={palette.textSecondary}
+                      textAccentHeader={palette.textAccentHeader}
+                      onSelect={handleSelectHubCanvasRow}
+                      onDoubleClickPost={handlePostHubCanvasItem}
+                    />
+                  ))
                 )}
               </div>
             </LabCard>
@@ -3876,6 +4129,13 @@ export default function App() {
           const nextPrintshop = (updated.PrintshopFolder || '').trim().replace(/[\\/]+$/, '').toLowerCase();
           const prevHubCanvas = (config.HubAppCanvasFolder || '').trim().replace(/[\\/]+$/, '').toLowerCase();
           const nextHubCanvas = (updated.HubAppCanvasFolder || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+          const canvasFolderChanged =
+            prevPrintshop !== nextPrintshop || prevHubCanvas !== nextHubCanvas;
+
+          if (canvasFolderChanged) {
+            // Immediately clear any stale counter to 001 before live folder content scan reconciles it
+            setNextCanvasNumber(1);
+          }
 
           if (isNativeDesktop) {
             skipNextNativeSaveRef.current = true;
@@ -3898,9 +4158,6 @@ export default function App() {
               .catch(() => {});
           } else {
             setConfig(updated);
-            if (prevPrintshop !== nextPrintshop) {
-              setNextCanvasNumber(1);
-            }
             if (prevHubCanvas !== nextHubCanvas) {
               setHubCanvasOrders(getSeededHubCanvasOrders(updated.HubAppCanvasFolder));
             }
