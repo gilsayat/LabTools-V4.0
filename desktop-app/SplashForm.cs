@@ -4,6 +4,8 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -24,13 +26,13 @@ namespace LabTools
         // Sequential non-overlapping timeline:
         //   0..920ms   : Stage 1 (pixels) crisp full opacity
         //   920..1100ms: Stage 1 fades cleanly out to 0
-        //   1000..1520ms: Aperture pulse ring blooms concentrically around badge
-        //   1140..2420ms: Stage 2 (Lt Lab Tools v4.1) glides cleanly in
+        //   1000..1640ms: 6-blade mechanical iris release + twin machined shockwaves + sparks
+        //   1140..2640ms: Stage 2 (Mechanical Sci-Fi GS + LT teal / Lab Tools v4.3)
         private const int Stage1FadeStartMs = 920;
         private const int Stage1FadeEndMs = 1100;
         private const int Stage2StartMs = 1140;
         private const int Stage2FadeInMs = 220;
-        private const int MinDisplayMs = 2440;
+        private const int MinDisplayMs = 2640;
         private const int MaxWaitMs = 7000;
         private const int FadeOutDurationMs = 220;
 
@@ -107,6 +109,7 @@ namespace LabTools
         private float _dpiScale = 1.0f;
         private int _pixelWidth = LogicalWidth;
         private int _pixelHeight = LogicalHeight;
+        private readonly Bitmap? _stage2BadgeBitmap;
 
         public event Action? ReadyToRevealMain;
 
@@ -119,6 +122,8 @@ namespace LabTools
             TopMost = true;
             DoubleBuffered = true;
             Cursor = Cursors.Hand;
+
+            _stage2BadgeBitmap = TryLoadEmbeddedBadgeBitmap();
 
             ApplyDpiBounds();
 
@@ -143,7 +148,63 @@ namespace LabTools
             {
                 _frameTimer.Stop();
                 _frameTimer.Dispose();
+                _stage2BadgeBitmap?.Dispose();
             };
+        }
+
+        private static Bitmap? TryLoadEmbeddedBadgeBitmap()
+        {
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                using Stream? raw = asm.GetManifestResourceStream("LabTools.wwwroot.labtools_icon.ico");
+                if (raw == null) return null;
+
+                using var ms = new MemoryStream();
+                raw.CopyTo(ms);
+                byte[] bytes = ms.ToArray();
+                if (bytes.Length < 22) return null;
+
+                int count = BitConverter.ToUInt16(bytes, 4);
+                int bestOffset = -1;
+                int bestSize = 0;
+                int bestDim = -1;
+
+                for (int i = 0; i < count; i++)
+                {
+                    int entryOff = 6 + i * 16;
+                    if (entryOff + 16 > bytes.Length) break;
+                    int width = bytes[entryOff] == 0 ? 256 : bytes[entryOff];
+                    int height = bytes[entryOff + 1] == 0 ? 256 : bytes[entryOff + 1];
+                    int size = BitConverter.ToInt32(bytes, entryOff + 8);
+                    int dataOff = BitConverter.ToInt32(bytes, entryOff + 12);
+                    int dim = Math.Max(width, height);
+
+                    if (size > 0 && dataOff >= 0 && dataOff + size <= bytes.Length && dim >= bestDim)
+                    {
+                        // Verify PNG signature (89 50 4E 47)
+                        if (size >= 8 &&
+                            bytes[dataOff] == 0x89 &&
+                            bytes[dataOff + 1] == 0x50 &&
+                            bytes[dataOff + 2] == 0x4E &&
+                            bytes[dataOff + 3] == 0x47)
+                        {
+                            bestDim = dim;
+                            bestOffset = dataOff;
+                            bestSize = size;
+                        }
+                    }
+                }
+
+                if (bestOffset >= 0 && bestSize > 0)
+                {
+                    using var pngStream = new MemoryStream(bytes, bestOffset, bestSize, writable: false);
+                    using var loaded = Image.FromStream(pngStream, useEmbeddedColorManagement: false, validateImageData: false);
+                    return new Bitmap(loaded);
+                }
+            }
+            catch { }
+            return null;
         }
 
         protected override CreateParams CreateParams
@@ -267,11 +328,29 @@ namespace LabTools
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.ScaleTransform(_dpiScale, _dpiScale);
 
-                // Expanding optical aperture ring flash concentrically around badge center
+                // 6-blade mechanical iris shutter release + twin shockwaves + metallic sparks
+                float irisT = (elapsedMs - 1010f) / 480f;
+                if (irisT > 0f && irisT < 1f)
+                {
+                    DrawMechanicalIrisRelease(g, irisT);
+                }
+
                 float pulseT = (elapsedMs - 1000f) / 520f;
                 if (pulseT > 0f && pulseT < 1f)
                 {
-                    DrawAperturePulse(g, pulseT);
+                    DrawAperturePulse(g, pulseT, isSecondary: false);
+                }
+
+                float pulse2T = (elapsedMs - 1110f) / 620f;
+                if (pulse2T > 0f && pulse2T < 1f)
+                {
+                    DrawAperturePulse(g, pulse2T, isSecondary: true);
+                }
+
+                float sparkT = (elapsedMs - 1030f) / 560f;
+                if (sparkT > 0f && sparkT < 1f)
+                {
+                    DrawTransitionSparks(g, sparkT);
                 }
 
                 // Stage 1: completely fades out to 0 BEFORE Stage 2 starts (zero text overlap)
@@ -292,9 +371,9 @@ namespace LabTools
                     float s2Alpha = EaseOutCubic(ClampFloat(s2Elapsed / (float)Stage2FadeInMs, 0f, 1f));
                     if (s2Alpha > 0.01f)
                     {
-                        float snapT = ClampFloat(s2Elapsed / 400f, 0f, 1f);
-                        float scale = 0.88f + 0.12f * EaseOutBack(snapT);
-                        DrawStage2LabTools(g, s2Elapsed, s2Alpha, scale);
+                        float snapT = ClampFloat(s2Elapsed / 420f, 0f, 1f);
+                        float scale = 0.84f + 0.16f * EaseOutBack(snapT);
+                        DrawStage2LabTools(g, s2Elapsed, s2Alpha, scale, _stage2BadgeBitmap);
                     }
                 }
             }
@@ -302,7 +381,7 @@ namespace LabTools
             ApplyLayeredBitmap(bmp, (byte)ClampInt((int)Math.Round(masterOpacity * 255f), 0, 255));
         }
 
-        private static void DrawAperturePulse(Graphics g, float t)
+        private static void DrawMechanicalIrisRelease(Graphics g, float t)
         {
             GraphicsState state = g.Save();
             try
@@ -310,17 +389,286 @@ namespace LabTools
                 float cx = LogicalWidth / 2f;
                 float cy = LogicalHeight / 2f + BadgeCenterY;
                 float eased = EaseOutCubic(t);
-                float radius = 44f + eased * 66f;
-                float alpha = t < 0.28f ? t / 0.28f : 1f - (t - 0.28f) / 0.72f;
+                float alpha = t < 0.25f ? t / 0.25f : 1f - (t - 0.25f) / 0.75f;
                 alpha = ClampFloat(alpha, 0f, 1f);
+                if (alpha <= 0.01f) return;
+
+                g.TranslateTransform(cx, cy);
+                float scale = 0.62f + eased * 0.86f;
+                g.ScaleTransform(scale, scale);
+                g.RotateTransform(-32f + eased * 82f);
+
+                using var bladeFill = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 155f), 14, 24, 30));
+                using var bladeEdge = new Pen(Color.FromArgb(ClampAlpha(alpha * 210f), 94, 234, 212), 1.4f);
+                PointF[] bladePoly =
+                {
+                    new PointF(34f, -10f),
+                    new PointF(68f, -25f),
+                    new PointF(72f, 6f),
+                    new PointF(38f, 16f)
+                };
+
+                for (int i = 0; i < 6; i++)
+                {
+                    GraphicsState bState = g.Save();
+                    try
+                    {
+                        g.RotateTransform(i * 60f);
+                        g.FillPolygon(bladeFill, bladePoly);
+                        g.DrawPolygon(bladeEdge, bladePoly);
+                    }
+                    finally
+                    {
+                        g.Restore(bState);
+                    }
+                }
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        private static void DrawAperturePulse(Graphics g, float t, bool isSecondary)
+        {
+            GraphicsState state = g.Save();
+            try
+            {
+                float cx = LogicalWidth / 2f;
+                float cy = LogicalHeight / 2f + BadgeCenterY;
+                float eased = EaseOutCubic(t);
+                float radius = isSecondary ? (38f + eased * 82f) : (44f + eased * 68f);
+                float alpha = t < 0.28f ? t / 0.28f : 1f - (t - 0.28f) / 0.72f;
+                alpha = ClampFloat(alpha, 0f, 1f) * (isSecondary ? 0.72f : 1f);
 
                 RectangleF ringRect = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
-                using (var outerGlow = new Pen(Color.FromArgb(ClampAlpha(alpha * 95f), 217, 70, 239), 7f))
-                using (var coreRing = new Pen(Color.FromArgb(ClampAlpha(alpha * 220f), 125, 211, 252), 2.2f))
+                if (isSecondary)
                 {
+                    using var dashedSteel = new Pen(Color.FromArgb(ClampAlpha(alpha * 170f), 148, 163, 184), 1.6f);
+                    dashedSteel.DashPattern = new[] { 4f, 4f };
+                    g.DrawEllipse(dashedSteel, ringRect);
+                }
+                else
+                {
+                    using var outerGlow = new Pen(Color.FromArgb(ClampAlpha(alpha * 105f), 0, 212, 159), 7f);
+                    using var coreRing = new Pen(Color.FromArgb(ClampAlpha(alpha * 230f), 94, 234, 212), 2.2f);
                     g.DrawEllipse(outerGlow, ringRect);
                     g.DrawEllipse(coreRing, ringRect);
                 }
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        private static void DrawTransitionSparks(Graphics g, float t)
+        {
+            GraphicsState state = g.Save();
+            try
+            {
+                float cx = LogicalWidth / 2f;
+                float cy = LogicalHeight / 2f + BadgeCenterY;
+                g.TranslateTransform(cx, cy);
+
+                float eased = EaseOutCubic(t);
+                float alpha = t < 0.24f ? t / 0.24f : 1f - (t - 0.24f) / 0.76f;
+                alpha = ClampFloat(alpha, 0f, 1f);
+                if (alpha <= 0.01f) return;
+
+                for (int i = 0; i < 8; i++)
+                {
+                    double rad = (22.5 + i * 45.0) * Math.PI / 180.0;
+                    float cos = (float)Math.Cos(rad);
+                    float sin = (float)Math.Sin(rad);
+                    float headR = 44f + eased * (i % 2 == 0 ? 64f : 52f);
+                    float tailLen = (i % 2 == 0 ? 13f : 9f) * (1f - t * 0.55f);
+                    float tailR = Math.Max(34f, headR - tailLen);
+
+                    Color tipColor = i % 2 == 0
+                        ? Color.FromArgb(ClampAlpha(alpha * 240f), 94, 234, 212)
+                        : Color.FromArgb(ClampAlpha(alpha * 225f), 0, 212, 159);
+
+                    using var sparkPen = new Pen(tipColor, i % 2 == 0 ? 2.2f : 1.7f)
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round
+                    };
+                    g.DrawLine(sparkPen, cos * tailR, sin * tailR, cos * headR, sin * headR);
+                }
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        private static void DrawMechanicalGearAssembly(Graphics g, long stageElapsedMs, float alpha)
+        {
+            float entryT = ClampFloat((stageElapsedMs - 20f) / 420f, 0f, 1f);
+            float gearAlpha = alpha * EaseOutCubic(entryT) * 0.94f;
+            if (gearAlpha <= 0.01f) return;
+
+            // Secondary servo detent step at ~780ms
+            float detent2T = ClampFloat((stageElapsedMs - 720f) / 360f, 0f, 1f);
+            float outerRot = -42f + 42f * EaseOutBack(entryT) + 30f * EaseOutBack(detent2T);
+            float innerRot = 52f - 52f * EaseOutBack(entryT) - stageElapsedMs * 0.028f;
+
+            // 1. Outer 24-tooth machined stator gear ring
+            GraphicsState outerState = g.Save();
+            try
+            {
+                float rOuter = 80f;
+                g.RotateTransform(outerRot);
+
+                using (var rimPen = new Pen(Color.FromArgb(ClampAlpha(gearAlpha * 110f), 148, 163, 184), 1.4f))
+                {
+                    g.DrawEllipse(rimPen, -rOuter, -rOuter, rOuter * 2f, rOuter * 2f);
+                }
+
+                using var minorTooth = new Pen(Color.FromArgb(ClampAlpha(gearAlpha * 125f), 148, 163, 184), 1.3f);
+                using var majorTooth = new Pen(Color.FromArgb(ClampAlpha(gearAlpha * 235f), 94, 234, 212), 2.3f);
+
+                for (int i = 0; i < 24; i++)
+                {
+                    double rad = i * 15.0 * Math.PI / 180.0;
+                    float cos = (float)Math.Cos(rad);
+                    float sin = (float)Math.Sin(rad);
+                    bool major = (i % 6) == 0;
+                    float r1 = major ? 74f : 77f;
+                    float r2 = major ? 85.5f : 83f;
+                    g.DrawLine(major ? majorTooth : minorTooth, cos * r1, sin * r1, cos * r2, sin * r2);
+                }
+            }
+            finally
+            {
+                g.Restore(outerState);
+            }
+
+            // 2. Inner counter-rotating 4-lug segmented caliper ring
+            GraphicsState innerState = g.Save();
+            try
+            {
+                float rInner = 68f;
+                RectangleF innerRect = new RectangleF(-rInner, -rInner, rInner * 2f, rInner * 2f);
+                g.RotateTransform(innerRot);
+
+                using var arcPen = new Pen(Color.FromArgb(ClampAlpha(gearAlpha * 195f), 45, 212, 191), 2.0f);
+                using var lugPen = new Pen(Color.FromArgb(ClampAlpha(gearAlpha * 245f), 204, 251, 241), 2.5f);
+
+                for (int seg = 0; seg < 4; seg++)
+                {
+                    float startDeg = seg * 90f + 12f;
+                    g.DrawArc(arcPen, innerRect, startDeg, 56f);
+
+                    double lugRad = (seg * 90.0 + 40.0) * Math.PI / 180.0;
+                    float cos = (float)Math.Cos(lugRad);
+                    float sin = (float)Math.Sin(lugRad);
+                    g.DrawLine(lugPen, cos * (rInner - 4f), sin * (rInner - 4f), cos * (rInner + 5f), sin * (rInner + 5f));
+                }
+            }
+            finally
+            {
+                g.Restore(innerState);
+            }
+        }
+
+        private static void DrawMechanicalClamps(Graphics g, long stageElapsedMs, float alpha)
+        {
+            float lockT = ClampFloat((stageElapsedMs - 30f) / 420f, 0f, 1f);
+            float spread = Math.Max(-2.5f, (1f - EaseOutBack(lockT)) * 20f);
+            float clampAlpha = alpha * ClampFloat(stageElapsedMs / 150f, 0f, 1f);
+            if (clampAlpha <= 0.01f) return;
+
+            float flashBoost = 0f;
+            if (stageElapsedMs >= 260 && stageElapsedMs <= 520)
+            {
+                float ft = (stageElapsedMs - 260f) / 260f;
+                flashBoost = (float)Math.Sin(ft * Math.PI);
+            }
+
+            float half = 68f + spread;
+            float arm = 18f;
+            float bevel = 5f;
+
+            using var strutPen = new Pen(Color.FromArgb(ClampAlpha(clampAlpha * 135f), 148, 163, 184), 2.0f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round
+            };
+            using var glowPen = new Pen(
+                Color.FromArgb(ClampAlpha(clampAlpha * (85f + flashBoost * 105f)), 0, 212, 159),
+                5.0f
+            )
+            {
+                LineJoin = LineJoin.Miter
+            };
+            Color coreColor = flashBoost > 0.35f
+                ? Color.FromArgb(ClampAlpha(clampAlpha * 255f), 204, 251, 241)
+                : Color.FromArgb(ClampAlpha(clampAlpha * 240f), 45, 212, 191);
+            using var corePen = new Pen(coreColor, 2.3f)
+            {
+                LineJoin = LineJoin.Miter
+            };
+            using var pinBrush = new SolidBrush(Color.FromArgb(ClampAlpha(clampAlpha * 245f), 204, 251, 241));
+
+            int[] signs = { -1, 1 };
+            foreach (int sx in signs)
+            {
+                foreach (int sy in signs)
+                {
+                    float px = sx * half;
+                    float py = BadgeCenterY + sy * half;
+
+                    // Outer hydraulic chassis strut
+                    g.DrawLine(strutPen, px + sx * 12f, py + sy * 12f, px + sx * 1.5f, py + sy * 1.5f);
+
+                    // Chamfered mechanical L-clamp jaw
+                    PointF[] jaw =
+                    {
+                        new PointF(px, py - sy * arm),
+                        new PointF(px, py - sy * bevel),
+                        new PointF(px - sx * bevel, py),
+                        new PointF(px - sx * arm, py)
+                    };
+                    g.DrawLines(glowPen, jaw);
+                    g.DrawLines(corePen, jaw);
+
+                    // Lock-pin LED dot on bevel elbow
+                    g.FillEllipse(pinBrush, px - sx * 1.6f - 1.6f, py - sy * 1.6f - 1.6f, 3.2f, 3.2f);
+                }
+            }
+        }
+
+        private static void DrawVerticalLaserScan(Graphics g, GraphicsPath clipPath, RectangleF rect, long stageElapsedMs, float alpha)
+        {
+            const float scanStart = 340f;
+            const float scanDuration = 520f;
+            float t = (stageElapsedMs - scanStart) / scanDuration;
+            if (t <= 0f || t >= 1f) return;
+
+            float scanAlpha = alpha * (float)Math.Sin(t * Math.PI);
+            if (scanAlpha <= 0.01f) return;
+
+            GraphicsState state = g.Save();
+            try
+            {
+                g.SetClip(clipPath);
+                float scanY = rect.Top - 4f + t * (rect.Height + 8f);
+                float trailH = 22f;
+                RectangleF trailRect = new RectangleF(rect.Left, scanY - trailH, rect.Width, trailH);
+                using var trailBrush = new LinearGradientBrush(
+                    trailRect,
+                    Color.FromArgb(0, 0, 212, 159),
+                    Color.FromArgb(ClampAlpha(scanAlpha * 96f), 45, 212, 191),
+                    90f
+                );
+                g.FillRectangle(trailBrush, trailRect);
+
+                using var beamGlow = new Pen(Color.FromArgb(ClampAlpha(scanAlpha * 130f), 45, 212, 191), 4.5f);
+                using var beamCore = new Pen(Color.FromArgb(ClampAlpha(scanAlpha * 245f), 204, 251, 241), 1.6f);
+                g.DrawLine(beamGlow, rect.Left, scanY, rect.Right, scanY);
+                g.DrawLine(beamCore, rect.Left, scanY, rect.Right, scanY);
             }
             finally
             {
@@ -598,7 +946,7 @@ namespace LabTools
             }
         }
 
-        private static void DrawStage2LabTools(Graphics g, long stageElapsedMs, float alpha, float scale)
+        private static void DrawStage2LabTools(Graphics g, long stageElapsedMs, float alpha, float scale, Bitmap? badgeBitmap)
         {
             GraphicsState state = g.Save();
             try
@@ -607,21 +955,28 @@ namespace LabTools
                 float cy = LogicalHeight / 2f;
                 g.TranslateTransform(cx, cy);
 
-                // Re-locking magenta-violet camera viewfinder brackets
-                DrawFocusBrackets(g, stageElapsedMs, alpha, Color.FromArgb(232, 121, 249));
+                // Articulated mechanical chamfered corner servo clamps with lock flash
+                DrawMechanicalClamps(g, stageElapsedMs, alpha);
 
                 GraphicsState badgeState = g.Save();
                 try
                 {
-                    g.TranslateTransform(0f, BadgeCenterY);
+                    float floatDy = stageElapsedMs > 420
+                        ? (float)Math.Sin((stageElapsedMs - 420) * Math.PI / 950.0) * -2.2f
+                        : 0f;
+                    g.TranslateTransform(0f, BadgeCenterY + floatDy);
+
+                    // Counter-rotating 24-tooth stator gear + 4-lug inner caliper ring
+                    DrawMechanicalGearAssembly(g, stageElapsedMs, alpha);
+
                     g.ScaleTransform(scale, scale);
 
-                    // Soft magenta-violet-cyan ambient glow behind squircle
+                    // Soft emerald-teal ambient glow behind squircle
                     DrawRadialGlow(
                         g,
                         new RectangleF(-106f, -106f, 212f, 212f),
-                        Color.FromArgb(ClampAlpha(alpha * 128f), 217, 70, 239),
-                        Color.FromArgb(ClampAlpha(alpha * 62f), 34, 211, 238)
+                        Color.FromArgb(ClampAlpha(alpha * 130f), 16, 185, 129),
+                        Color.FromArgb(ClampAlpha(alpha * 64f), 20, 184, 166)
                     );
 
                     // Drop shadow under squircle
@@ -634,51 +989,78 @@ namespace LabTools
                         g.FillPath(shadowBrush, shadowPath);
                     }
 
-                    // Gradient rim squircle (112x112 centered at 0,0)
                     RectangleF outerRect = new RectangleF(-56f, -56f, 112f, 112f);
-                    using (GraphicsPath outerPath = CreateRoundedRect(outerRect, 25f))
-                    using (var rimBrush = new LinearGradientBrush(
-                        outerRect,
-                        Color.FromArgb(ClampAlpha(alpha * 255f), 244, 63, 94),
-                        Color.FromArgb(ClampAlpha(alpha * 255f), 34, 211, 238),
-                        45f))
-                    {
-                        rimBrush.InterpolationColors = new ColorBlend
-                        {
-                            Positions = new[] { 0.0f, 0.45f, 1.0f },
-                            Colors = new[]
-                            {
-                                Color.FromArgb(ClampAlpha(alpha * 255f), 244, 63, 94),
-                                Color.FromArgb(ClampAlpha(alpha * 255f), 217, 70, 239),
-                                Color.FromArgb(ClampAlpha(alpha * 255f), 34, 211, 238)
-                            }
-                        };
-                        g.FillPath(rimBrush, outerPath);
-                    }
-
-                    // Deep plum-to-midnight inner squircle
                     RectangleF innerRect = new RectangleF(-53.4f, -53.4f, 106.8f, 106.8f);
-                    using (GraphicsPath innerPath = CreateRoundedRect(innerRect, 22.5f))
+
+                    if (badgeBitmap != null)
                     {
-                        using (var innerBrush = new LinearGradientBrush(
-                            innerRect,
-                            Color.FromArgb(ClampAlpha(alpha * 255f), 59, 18, 70),
-                            Color.FromArgb(ClampAlpha(alpha * 255f), 16, 22, 36),
-                            135f))
+                        var prevInterp = g.InterpolationMode;
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        using var imgAttrs = new ImageAttributes();
+                        imgAttrs.SetWrapMode(WrapMode.TileFlipXY);
+                        var cm = new ColorMatrix { Matrix33 = ClampFloat(alpha, 0f, 1f) };
+                        imgAttrs.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+
+                        g.DrawImage(
+                            badgeBitmap,
+                            new PointF[]
+                            {
+                                new PointF(outerRect.Left, outerRect.Top),
+                                new PointF(outerRect.Right, outerRect.Top),
+                                new PointF(outerRect.Left, outerRect.Bottom)
+                            },
+                            new RectangleF(0f, 0f, badgeBitmap.Width, badgeBitmap.Height),
+                            GraphicsUnit.Pixel,
+                            imgAttrs
+                        );
+                        g.InterpolationMode = prevInterp;
+
+                        using (GraphicsPath sheenClip = CreateRoundedRect(outerRect, 25f))
                         {
-                            g.FillPath(innerBrush, innerPath);
+                            DrawVerticalLaserScan(g, sheenClip, outerRect, stageElapsedMs, alpha);
+                            DrawDiagonalSheen(g, sheenClip, outerRect, stageElapsedMs - 240, alpha * 0.90f);
+                        }
+                    }
+                    else
+                    {
+                        // Fallback vector GS + LT teal squircle if embedded PNG frame unavailable
+                        using (GraphicsPath outerPath = CreateRoundedRect(outerRect, 25f))
+                        using (var rimBrush = new LinearGradientBrush(
+                            outerRect,
+                            Color.FromArgb(ClampAlpha(alpha * 255f), 0, 214, 159),
+                            Color.FromArgb(ClampAlpha(alpha * 255f), 0, 137, 123),
+                            45f))
+                        {
+                            g.FillPath(rimBrush, outerPath);
                         }
 
-                        // Bold "Lt" monogram (exact logical pixels)
-                        using (var ltFont = new Font("Segoe UI", 48f, FontStyle.Bold, GraphicsUnit.Pixel))
-                        using (var whiteBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 255, 255, 255)))
-                        using (var sf = CreateCenterFormat())
+                        using (GraphicsPath innerPath = CreateRoundedRect(innerRect, 21f))
                         {
-                            g.DrawString("Lt", ltFont, whiteBrush, new RectangleF(-52f, -48f, 104f, 96f), sf);
-                        }
+                            using (var innerBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 248, 252, 251)))
+                            {
+                                g.FillPath(innerBrush, innerPath);
+                            }
 
-                        // Second diagonal glossy specular light sweep across Lt squircle
-                        DrawDiagonalSheen(g, innerPath, innerRect, stageElapsedMs, alpha);
+                            using (var gsFont = new Font("Segoe UI", 42f, FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (var navyBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 15, 38, 66)))
+                            using (var sf = CreateCenterFormat())
+                            {
+                                g.DrawString("GS", gsFont, navyBrush, new RectangleF(-52f, -44f, 104f, 58f), sf);
+                            }
+
+                            RectangleF pillRect = new RectangleF(-22f, 14f, 44f, 24f);
+                            using (GraphicsPath pillPath = CreateRoundedRect(pillRect, 8f))
+                            using (var pillBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 0, 198, 152)))
+                            using (var ltFont = new Font("Segoe UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (var whiteBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 255, 255, 255)))
+                            using (var sf = CreateCenterFormat())
+                            {
+                                g.FillPath(pillBrush, pillPath);
+                                g.DrawString("LT", ltFont, whiteBrush, pillRect, sf);
+                            }
+
+                            DrawDiagonalSheen(g, innerPath, innerRect, stageElapsedMs, alpha);
+                        }
                     }
                 }
                 finally
@@ -686,7 +1068,7 @@ namespace LabTools
                     g.Restore(badgeState);
                 }
 
-                // Floating "Lab Tools v4.1" + "LABTECH ORDER PRINTING SYSTEM"
+                // Floating "Lab Tools v4.3" + "LABTECH ORDER PRINTING SYSTEM"
                 // Measured in exact GraphicsUnit.Pixel with generous horizontal & vertical spacing so zero overlap can ever happen
                 float textT = EaseOutCubic(ClampFloat((stageElapsedMs - 70f) / 360f, 0f, 1f));
                 float textDy = (1f - textT) * 10f;
@@ -706,16 +1088,17 @@ namespace LabTools
                     float titleLineH = titleFont.GetHeight(g);
                     float subLineH = subFont.GetHeight(g);
 
-                    // True baseline alignment between 26px "Lab Tools" and 14.5px "v4.1"
+                    // True baseline alignment between 26px "Lab Tools" and 14.5px "v4.3"
                     float titleAscent = titleFont.Size * titleFont.FontFamily.GetCellAscent(FontStyle.Bold) / titleFont.FontFamily.GetEmHeight(FontStyle.Bold);
                     float verAscent = verFont.Size * verFont.FontFamily.GetCellAscent(FontStyle.Bold) / verFont.FontFamily.GetEmHeight(FontStyle.Bold);
 
                     float gap = 10f;
                     float totalW = titleSize.Width + gap + verSize.Width;
                     float startX = -totalW / 2f;
-                    float titleY = 48f + textDy;
+                    float titleY = 46f + textDy;
                     float verY = titleY + (titleAscent - verAscent);
-                    float subY = titleY + titleLineH + 8f;
+                    float flareY = titleY + titleLineH + 4.5f;
+                    float subY = flareY + 7.5f;
 
                     DrawShadowedTextAt(
                         g,
@@ -731,12 +1114,53 @@ namespace LabTools
                         g,
                         "v4.3",
                         verFont,
-                        Color.FromArgb(ClampAlpha(textAlpha * 255f), 125, 211, 252),
+                        Color.FromArgb(ClampAlpha(textAlpha * 255f), 94, 234, 212),
                         startX + titleSize.Width + gap,
                         verY,
                         measureFmt,
                         textAlpha
                     );
+
+                    // Expanding precision-machined emerald-teal rail divider with diamond end-ticks
+                    float flareT = EaseOutCubic(ClampFloat((stageElapsedMs - 160f) / 480f, 0f, 1f));
+                    if (flareT > 0.02f)
+                    {
+                        float halfFlareW = 72f * flareT;
+                        RectangleF flareRect = new RectangleF(-halfFlareW, flareY, halfFlareW * 2f, 1.8f);
+                        using var flareBrush = new LinearGradientBrush(
+                            flareRect,
+                            Color.FromArgb(ClampAlpha(textAlpha * 45f), 94, 234, 212),
+                            Color.FromArgb(ClampAlpha(textAlpha * 45f), 94, 234, 212),
+                            0f
+                        );
+                        flareBrush.InterpolationColors = new ColorBlend
+                        {
+                            Positions = new[] { 0f, 0.5f, 1f },
+                            Colors = new[]
+                            {
+                                Color.FromArgb(ClampAlpha(textAlpha * 50f), 94, 234, 212),
+                                Color.FromArgb(ClampAlpha(textAlpha * 235f), 94, 234, 212),
+                                Color.FromArgb(ClampAlpha(textAlpha * 50f), 94, 234, 212)
+                            }
+                        };
+                        g.FillRectangle(flareBrush, flareRect);
+
+                        // Symmetrical diamond mechanical end-ticks
+                        using var tickBrush = new SolidBrush(Color.FromArgb(ClampAlpha(textAlpha * 225f), 94, 234, 212));
+                        float tickCy = flareY + 0.9f;
+                        float tickOffset = halfFlareW + 5.5f;
+                        foreach (float tx in new[] { -tickOffset, tickOffset })
+                        {
+                            PointF[] diamond =
+                            {
+                                new PointF(tx, tickCy - 2.4f),
+                                new PointF(tx + 2.4f, tickCy),
+                                new PointF(tx, tickCy + 2.4f),
+                                new PointF(tx - 2.4f, tickCy)
+                            };
+                            g.FillPolygon(tickBrush, diamond);
+                        }
+                    }
 
                     DrawShadowedTextFont(
                         g,

@@ -80,6 +80,7 @@ import {
   sendDroppedFiles,
   sendWindowCommand,
 } from './lib/desktopBridge';
+import labtoolsGsLogo from './assets/labtools-gs-logo.png';
 
 const HISTORY_STORAGE_KEY = 'labtools_v392_history_by_voyage';
 const HUB_CANVAS_STORAGE_KEY = 'labtools_v392_hub_canvas';
@@ -3082,9 +3083,9 @@ export default function App() {
         >
           <div className="flex items-center gap-2 z-10 pointer-events-none">
             <img
-              src="/labtools_icon.ico"
+              src={labtoolsGsLogo}
               alt="LabTools"
-              className="w-[18px] h-[18px] object-contain shrink-0"
+              className="w-[20px] h-[20px] object-contain shrink-0"
             />
             <span
               className="text-[13px] font-bold tracking-[0.01em] whitespace-nowrap"
