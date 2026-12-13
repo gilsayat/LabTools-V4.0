@@ -102,24 +102,33 @@ const SHORTCUTS: { keys: string; action: string }[] = [
 
 const WHATS_NEW_V43: { label: string; detail: string }[] = [
   {
-    label: 'Custom Border Zones & Paper Size',
-    detail:
-      'Draw exact Rectangle or Circle/Oval photo cutouts over any border PNG and set the print paper size directly.',
+    label: 'New App Logo & Animations',
+    detail: 'Fresh teal GS + LT app icon, splash screen, and animated Live Preview.',
   },
   {
-    label: 'Duplicate Photo & Order Filtering',
+    label: 'Smarter Order & Photo Filtering',
     detail:
-      'Removes duplicate photo filenames everywhere (Printed first) and collapses duplicate orders read-only in memory, keeping the lower Order ID without touching .txt files.',
+      'Hides duplicate photo results and duplicate Pixels orders, while keeping orders printed in LabTools or saved in History visible.',
   },
   {
-    label: 'Faster, Smoother Photo & File I/O',
+    label: 'Better Order Detection',
     detail:
-      'Instant glitch-free History/Orders previews, non-blocking photo streaming, and faster 64 KB USB/network verification.',
+      'Catches new incoming orders automatically so Check Orders still finds them even after Pixels moves the files.',
   },
   {
-    label: 'Cleaner Inputs & Stability Fixes',
+    label: 'Custom Border Cutouts & Paper Size',
     detail:
-      'Centered Qty box, numbers-only Cabin fields, reliable post-print search, double-click guards, and general bug fixes.',
+      'Draw rectangle or circle/oval photo zones on any border PNG and choose the print size directly.',
+  },
+  {
+    label: 'Faster Previews & Smoother Performance',
+    detail:
+      'Quicker photo previews, faster USB copying, and smoother startup and shutdown.',
+  },
+  {
+    label: 'Cleaner Inputs & General Fixes',
+    detail:
+      'Centered Qty box, numbers-only Cabin fields, more reliable post-print search, and stability fixes.',
   },
 ];
 

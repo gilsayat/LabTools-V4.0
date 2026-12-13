@@ -2121,6 +2121,7 @@ namespace LabTools
                 OrderType = source.OrderType,
                 Qty = source.Qty,
                 SourcePath = source.SourcePath,
+                IsFromHistory = source.IsFromHistory,
                 FilePaths = deduped
             };
         }
@@ -2640,6 +2641,35 @@ namespace LabTools
                     .ToList();
             }
 
+            // Pre-load current voyage Unified Print History (with 12:00 PM cruise cutoff) so any order
+            // printed via LabTools or logged in History is tagged IsFromHistory = true even if its .txt
+            // also exists in Processed or Incoming folders.
+            string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config, currentVoyageName);
+            var historyOrderIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var cabinHistoryRecords = new List<HistoryRecord>();
+            try
+            {
+                foreach (var rec in LabEngine.ReadHistoryRecordsFromFile(historyPath))
+                {
+                    if (cruiseCutoff.HasValue && DateTime.TryParse(rec.Timestamp, out DateTime rowDate))
+                    {
+                        if (rowDate < cruiseCutoff.Value) continue;
+                    }
+
+                    string recOrderId = (rec.OrderId ?? "").Trim();
+                    if (!string.IsNullOrEmpty(recOrderId))
+                    {
+                        historyOrderIds.Add(recOrderId);
+                    }
+
+                    if (rec.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase))
+                    {
+                        cabinHistoryRecords.Add(rec);
+                    }
+                }
+            }
+            catch { }
+
             // 4. Parse full order details ONLY for the matching Processed tickets (and cache parsed result)
             foreach (var entry in matchingEntries)
             {
@@ -2658,7 +2688,9 @@ namespace LabTools
                         }
                         if (orderInfo != null)
                         {
-                            list.Add(ResolveOrderPhotoPaths(orderInfo));
+                            var resolved = ResolveOrderPhotoPaths(orderInfo);
+                            resolved.IsFromHistory = historyOrderIds.Contains((resolved.OrderId ?? "").Trim());
+                            list.Add(resolved);
                         }
                     }
                 }
@@ -2672,24 +2704,20 @@ namespace LabTools
                 {
                     if (seenOrderIds.Add(inc.OrderId))
                     {
-                        list.Add(ToCabinOrderInfo(inc));
+                        var incInfo = ToCabinOrderInfo(inc);
+                        incInfo.IsFromHistory = historyOrderIds.Contains((incInfo.OrderId ?? "").Trim());
+                        list.Add(incInfo);
                     }
                 }
                 catch { }
             }
 
-            // 6. Merge with current voyage Unified Print History (with 12:00 PM cruise cutoff)
+            // 6. Merge remaining current voyage Unified Print History records for this cabin
             try
             {
-                string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config, currentVoyageName);
-                foreach (var rec in LabEngine.ReadHistoryRecordsFromFile(historyPath))
+                foreach (var rec in cabinHistoryRecords)
                 {
-                    if (cruiseCutoff.HasValue && DateTime.TryParse(rec.Timestamp, out DateTime rowDate))
-                    {
-                        if (rowDate < cruiseCutoff.Value) continue;
-                    }
-
-                    if (rec.Cabin.Equals(targetCabin, StringComparison.OrdinalIgnoreCase) && seenOrderIds.Add(rec.OrderId))
+                    if (seenOrderIds.Add(rec.OrderId))
                     {
                         var info = new CabinOrderInfo
                         {
@@ -2698,7 +2726,8 @@ namespace LabTools
                             PrintSize = rec.PrintSize,
                             OrderType = string.IsNullOrWhiteSpace(rec.Category) ? "Package" : rec.Category,
                             Qty = int.TryParse(rec.Quantity, out int q) ? q : 1,
-                            SourcePath = historyPath
+                            SourcePath = historyPath,
+                            IsFromHistory = true
                         };
                         foreach (var f in rec.FilesRaw.Split(new[] { " | " }, StringSplitOptions.RemoveEmptyEntries))
                         {

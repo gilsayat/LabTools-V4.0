@@ -132,6 +132,7 @@ namespace LabTools
         public string OrderType { get; set; } = "";
         public int Qty { get; set; } = 1;
         public string SourcePath { get; set; } = "";
+        public bool IsFromHistory { get; set; } = false;
         public List<string> FilePaths { get; set; } = new List<string>();
 
         public string DisplayOrderId => "#" + OrderId;
@@ -811,18 +812,31 @@ namespace LabTools
         }
 
         /// <summary>
-        /// Collapses duplicate orders that have the exact same non-empty photo set in memory,
-        /// keeping the order with the lowest Order ID number (e.g. 1111113 over 1111114).
+        /// Collapses duplicate non-history Pixels orders that share the exact same non-empty photo set
+        /// in memory, keeping the lowest Order ID number (e.g. 1111113 over 1111114), while preserving
+        /// all orders printed through LabTools or recorded in Unified Print History (IsFromHistory == true).
         /// Never modifies or moves any .txt files on disk.
         /// </summary>
         public static List<CabinOrderInfo> DeduplicateOrdersByPhotoSetKeepLowestId(IEnumerable<CabinOrderInfo> orders)
         {
             var winnersBySignature = new Dictionary<string, CabinOrderInfo>(StringComparer.Ordinal);
+            var preservedHistory = new List<CabinOrderInfo>();
+            var seenHistoryIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var unkeyed = new List<CabinOrderInfo>();
 
             foreach (var order in orders)
             {
                 if (order == null) continue;
+                if (order.IsFromHistory)
+                {
+                    string idKey = (order.OrderId ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(idKey) || seenHistoryIds.Add(idKey))
+                    {
+                        preservedHistory.Add(order);
+                    }
+                    continue;
+                }
+
                 string signature = BuildOrderPhotoSetSignature(order.FilePaths);
                 if (string.IsNullOrEmpty(signature))
                 {
@@ -837,7 +851,8 @@ namespace LabTools
                 }
             }
 
-            var result = new List<CabinOrderInfo>(winnersBySignature.Count + unkeyed.Count);
+            var result = new List<CabinOrderInfo>(preservedHistory.Count + winnersBySignature.Count + unkeyed.Count);
+            result.AddRange(preservedHistory);
             result.AddRange(winnersBySignature.Values);
             result.AddRange(unkeyed);
             result.Sort((a, b) => CompareOrderIdsAscending(b.OrderId, a.OrderId));

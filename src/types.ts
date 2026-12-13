@@ -94,6 +94,7 @@ export interface CabinOrderInfo {
   OrderType: string;
   Qty: number;
   SourcePath: string;
+  IsFromHistory?: boolean;
   FilePaths: string[];
 }
 

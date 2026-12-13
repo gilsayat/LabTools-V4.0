@@ -219,9 +219,20 @@ function buildOrderPhotoSetSignature(filePaths: string[]): string {
 
 function deduplicateOrdersKeepLowestId(orders: CabinOrderInfo[]): CabinOrderInfo[] {
   const winnersBySig = new Map<string, CabinOrderInfo>();
+  const preservedHistory: CabinOrderInfo[] = [];
+  const seenHistoryIds = new Set<string>();
   const unkeyed: CabinOrderInfo[] = [];
 
   for (const order of orders) {
+    if (order.IsFromHistory) {
+      const idKey = (order.OrderId || '').trim().toLowerCase();
+      if (!idKey || !seenHistoryIds.has(idKey)) {
+        if (idKey) seenHistoryIds.add(idKey);
+        preservedHistory.push(order);
+      }
+      continue;
+    }
+
     const sig = buildOrderPhotoSetSignature(order.FilePaths ?? []);
     if (!sig) {
       unkeyed.push(order);
@@ -233,7 +244,7 @@ function deduplicateOrdersKeepLowestId(orders: CabinOrderInfo[]): CabinOrderInfo
     }
   }
 
-  return [...Array.from(winnersBySig.values()), ...unkeyed].sort((a, b) =>
+  return [...preservedHistory, ...Array.from(winnersBySig.values()), ...unkeyed].sort((a, b) =>
     compareOrderIdsAsc(b.OrderId, a.OrderId)
   );
 }
@@ -1764,6 +1775,9 @@ export default function App() {
 
     const matched: CabinOrderInfo[] = [];
     const seenIds = new Set<string>();
+    const historyOrderIds = new Set<string>(
+      currentVoyageRecords.map((r) => (r.OrderId || '').trim().toLowerCase()).filter(Boolean)
+    );
 
     for (const order of processedOrders) {
       if (
@@ -1771,7 +1785,10 @@ export default function App() {
         !seenIds.has(order.OrderId)
       ) {
         seenIds.add(order.OrderId);
-        matched.push(order);
+        matched.push({
+          ...order,
+          IsFromHistory: historyOrderIds.has((order.OrderId || '').trim().toLowerCase()),
+        });
       }
     }
 
@@ -1792,6 +1809,7 @@ export default function App() {
           OrderType: rec.Category || 'Package',
           Qty: parseInt(rec.Quantity, 10) || 1,
           SourcePath: `${config.OrdersFolder}\\${config.CurrentVoyage} Print History.xls`,
+          IsFromHistory: true,
           FilePaths: filePaths,
         });
       }
