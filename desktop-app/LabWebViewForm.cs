@@ -30,10 +30,32 @@ namespace LabTools
         private const int TargetLogicalHeight = 800;
         private const int WM_NCLBUTTONDOWN = 0xA1;
         private const int WM_DPICHANGED = 0x02E0;
+        private const int WM_DEVICECHANGE = 0x0219;
+        private const int DBT_DEVICEARRIVAL = 0x8000;
+        private const int DBT_DEVTYP_VOLUME = 0x00000002;
+        private const ushort DBTF_NET = 0x0002;
         private const int HTCAPTION = 0x2;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWCP_ROUND = 2;
         private const int CS_DROPSHADOW = 0x00020000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DEV_BROADCAST_HDR
+        {
+            public uint dbch_size;
+            public uint dbch_devicetype;
+            public uint dbch_reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DEV_BROADCAST_VOLUME
+        {
+            public uint dbcv_size;
+            public uint dbcv_devicetype;
+            public uint dbcv_reserved;
+            public uint dbcv_unitmask;
+            public ushort dbcv_flags;
+        }
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
@@ -329,6 +351,110 @@ namespace LabTools
                 }
                 catch { }
             }
+            else if (m.Msg == WM_DEVICECHANGE && !_isDisposing && IsHandleCreated && m.LParam != IntPtr.Zero)
+            {
+                try
+                {
+                    if (m.WParam.ToInt64() == DBT_DEVICEARRIVAL)
+                    {
+                        var hdr = Marshal.PtrToStructure<DEV_BROADCAST_HDR>(m.LParam);
+                        if (hdr.dbch_devicetype == DBT_DEVTYP_VOLUME &&
+                            hdr.dbch_size >= (uint)Marshal.SizeOf<DEV_BROADCAST_VOLUME>())
+                        {
+                            var vol = Marshal.PtrToStructure<DEV_BROADCAST_VOLUME>(m.LParam);
+                            if ((vol.dbcv_flags & DBTF_NET) == 0 && vol.dbcv_unitmask != 0)
+                            {
+                                var arrivedLetters = ExtractDriveLettersFromUnitMask(vol.dbcv_unitmask);
+                                if (arrivedLetters.Count > 0)
+                                {
+                                    _ = Task.Run(() => HandleArrivedUsbDrivesAsync(arrivedLetters));
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static List<char> ExtractDriveLettersFromUnitMask(uint unitMask)
+        {
+            char systemDriveLetter = 'C';
+            try
+            {
+                string? sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
+                if (!string.IsNullOrEmpty(sysRoot) && char.IsLetter(sysRoot[0]))
+                {
+                    systemDriveLetter = char.ToUpperInvariant(sysRoot[0]);
+                }
+            }
+            catch { }
+
+            var letters = new List<char>(2);
+            for (int bit = 0; bit < 26; bit++)
+            {
+                if ((unitMask & (1u << bit)) == 0) continue;
+                char letter = (char)('A' + bit);
+                if (letter == 'A' || letter == 'B' || letter == 'C' || letter == systemDriveLetter)
+                    continue;
+                letters.Add(letter);
+            }
+            return letters;
+        }
+
+        private async Task HandleArrivedUsbDrivesAsync(List<char> candidateLetters)
+        {
+            if (_isDisposing || candidateLetters.Count == 0) return;
+
+            try
+            {
+                // Allow Windows a brief moment to finish mounting slow USB volumes (up to ~1.5s)
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    if (_isDisposing) return;
+
+                    char chosenLetter = '\0';
+                    string chosenLabel = "";
+                    bool chosenIsRemovable = false;
+
+                    foreach (char letter in candidateLetters)
+                    {
+                        try
+                        {
+                            var di = new DriveInfo(letter + @":\");
+                            if (di.DriveType != DriveType.Removable && di.DriveType != DriveType.Fixed)
+                                continue;
+                            if (!di.IsReady)
+                                continue;
+
+                            bool isRemovable = di.DriveType == DriveType.Removable;
+                            if (chosenLetter == '\0' || (isRemovable && !chosenIsRemovable))
+                            {
+                                chosenLetter = letter;
+                                chosenIsRemovable = isRemovable;
+                                try { chosenLabel = (di.VolumeLabel ?? "").Trim(); } catch { chosenLabel = ""; }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (chosenLetter != '\0')
+                    {
+                        string letterStr = chosenLetter.ToString();
+                        _config.UsbDrive = letterStr;
+                        PostEvent("usbDriveDetected", new
+                        {
+                            driveLetter = letterStr,
+                            driveRoot = letterStr + @":\",
+                            volumeLabel = chosenLabel
+                        });
+                        return;
+                    }
+
+                    await Task.Delay(250).ConfigureAwait(false);
+                }
+            }
+            catch { }
         }
 
         protected override CreateParams CreateParams

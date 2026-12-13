@@ -121,6 +121,11 @@ const WHATS_NEW_V43: { label: string; detail: string }[] = [
       'Draw rectangle or circle/oval photo zones on any border PNG and choose the print size directly.',
   },
   {
+    label: 'Auto USB Detection',
+    detail:
+      'Automatically selects a newly plugged-in USB drive and shows its letter and name in the status bar, while still letting you change it manually anytime.',
+  },
+  {
     label: 'Faster Previews & Smoother Performance',
     detail:
       'Quicker photo previews, faster USB copying, and smoother startup and shutdown.',

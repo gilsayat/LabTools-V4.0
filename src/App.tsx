@@ -817,6 +817,26 @@ export default function App() {
         if (typeof obj.statusMessage === 'string' && obj.statusMessage) {
           setStatusMessage(obj.statusMessage);
         }
+      } else if (eventName === 'usbDriveDetected' && typeof obj.driveLetter === 'string') {
+        const letter = obj.driveLetter
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z]/g, '')
+          .slice(0, 1);
+        if (letter) {
+          const label = typeof obj.volumeLabel === 'string' ? obj.volumeLabel.trim() : '';
+          setUsbDrive(letter);
+          setConfig((prev) => {
+            if (prev.UsbDrive === letter) return prev;
+            skipNextNativeSaveRef.current = true;
+            return { ...prev, UsbDrive: letter };
+          });
+          setStatusMessage(
+            label
+              ? `USB detected: ${letter}:\\ (${label}) — selected for USB transfer.`
+              : `USB detected: ${letter}:\\ — selected for USB transfer.`
+          );
+        }
       } else if (eventName === 'filesDropped' && Array.isArray(obj.items)) {
         const dropped = obj.items as FileItem[];
         if (dropped.length === 0) return;
