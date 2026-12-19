@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -149,6 +150,13 @@ namespace LabTools
             new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly object _photoScanLock = new object();
         private long _lastPhotoFullScanUtcTicks;
+        private long _lastCanvasFocusRefreshUtcTicks;
+        private const int MaxPhotoPathCacheEntries = 25000;
+        private const int MaxParsedOrderCacheEntries = 1500;
+
+        // Bounded multi-core semaphore for GDI+ thumbnail decodes so concurrent grid loads never spike RAM
+        private readonly SemaphoreSlim _thumbDecodeSemaphore =
+            new SemaphoreSlim(Math.Max(2, Math.Min(Environment.ProcessorCount, 4)));
 
         // Bounded in-memory LRU cache for tiny resized JPEG thumbnails (?thumb=1)
         private const int MaxThumbCacheEntries = 120;
@@ -236,6 +244,11 @@ namespace LabTools
                 lock (_searchCtsLock)
                 {
                     try { _searchCts?.Cancel(); } catch { }
+                }
+                lock (_thumbCacheLock)
+                {
+                    _thumbCacheMap.Clear();
+                    _thumbCacheLru.Clear();
                 }
             };
         }
@@ -764,7 +777,8 @@ namespace LabTools
                     using Stream? raw = Assembly.GetExecutingAssembly().GetManifestResourceStream(resName);
                     if (raw != null)
                     {
-                        var ms = new MemoryStream();
+                        int initialCap = raw.CanSeek ? (int)Math.Min(raw.Length, int.MaxValue) : 0;
+                        var ms = initialCap > 0 ? new MemoryStream(initialCap) : new MemoryStream();
                         raw.CopyTo(ms);
                         ms.Position = 0;
                         string mime = GetMimeType(path);
@@ -817,11 +831,29 @@ namespace LabTools
                 }
             }
 
+            bool lockAcquired = false;
             try
             {
                 // Skip GDI+ decode for formats net48 System.Drawing cannot decode natively (e.g., WebP)
                 string ext = Path.GetExtension(resolvedPath).ToLowerInvariant();
                 if (ext == ".webp" || ext == ".svg") return false;
+
+                if (_isDisposing) return false;
+                _thumbDecodeSemaphore.Wait();
+                lockAcquired = true;
+                if (_isDisposing) return false;
+
+                // Re-check LRU cache after acquiring decode slot in case a sibling thread just populated it
+                lock (_thumbCacheLock)
+                {
+                    if (_thumbCacheMap.TryGetValue(cacheKey, out LinkedListNode<ThumbCacheEntry>? warmNode))
+                    {
+                        _thumbCacheLru.Remove(warmNode);
+                        _thumbCacheLru.AddFirst(warmNode);
+                        jpegBytes = warmNode.Value.Data;
+                        return true;
+                    }
+                }
 
                 using Image srcImg = Image.FromStream(sourceStream, useEmbeddedColorManagement: false, validateImageData: false);
                 ApplyExifOrientationIfPresent(srcImg);
@@ -893,6 +925,13 @@ namespace LabTools
             catch
             {
                 return false;
+            }
+            finally
+            {
+                if (lockAcquired)
+                {
+                    try { _thumbDecodeSemaphore.Release(); } catch { }
+                }
             }
         }
 
@@ -1405,33 +1444,37 @@ namespace LabTools
             {
                 object? result = action == "checkMachine"
                     ? await HandleCheckMachineAsync(payload).ConfigureAwait(false)
-                    : action switch
-                    {
-                        "init" => HandleInit(),
-                        "saveConfig" => HandleSaveConfig(payload),
-                        "refreshCanvasState" => HandleRefreshCanvasState(),
-                        "search" => HandleSearch(payload),
-                        "importList" => HandleImportList(payload),
-                        "checkOrders" => HandleCheckOrders(payload),
-                        "saveBorderedPhoto" => HandleSaveBorderedPhoto(payload),
-                        "print" => HandlePrint(payload),
-                        "copyToUsb" => HandleCopyFiles(payload, isUsb: true),
-                        "copyToDownloads" => HandleCopyFiles(payload, isUsb: false),
-                        "postCanvas" => HandlePostCanvas(payload),
-                        "postHubCanvas" => HandlePostHubCanvas(payload),
-                        "printCanvas8x10" => HandlePrintCanvas8x10(payload),
-                        "getHistory" => HandleGetHistory(payload),
-                        "setVoyage" => HandleSetVoyage(payload),
-                        "instantReprint" => HandleInstantReprint(payload),
-                        "clearHistory" => HandleClearHistory(payload),
-                        _ => throw new InvalidOperationException($"Unknown native action: {action}")
-                    };
+                    : action == "init"
+                        ? await HandleInitAsync().ConfigureAwait(false)
+                        : action switch
+                        {
+                            "saveConfig" => HandleSaveConfig(payload),
+                            "refreshCanvasState" => HandleRefreshCanvasState(),
+                            "search" => HandleSearch(payload),
+                            "importList" => HandleImportList(payload),
+                            "checkOrders" => HandleCheckOrders(payload),
+                            "saveBorderedPhoto" => HandleSaveBorderedPhoto(payload),
+                            "print" => HandlePrint(payload),
+                            "copyToUsb" => HandleCopyFiles(payload, isUsb: true),
+                            "copyToDownloads" => HandleCopyFiles(payload, isUsb: false),
+                            "postCanvas" => HandlePostCanvas(payload),
+                            "postHubCanvas" => HandlePostHubCanvas(payload),
+                            "printCanvas8x10" => HandlePrintCanvas8x10(payload),
+                            "getHistory" => HandleGetHistory(payload),
+                            "setVoyage" => HandleSetVoyage(payload),
+                            "instantReprint" => HandleInstantReprint(payload),
+                            "clearHistory" => HandleClearHistory(payload),
+                            _ => throw new InvalidOperationException($"Unknown native action: {action}")
+                        };
 
                 PostRpcSuccess(id, result);
             }
             catch (Exception ex)
             {
-                PostRpcError(id, ex.Message);
+                string errMsg = ex is AggregateException agg
+                    ? (agg.Flatten().InnerExceptions.FirstOrDefault()?.Message ?? ex.Message)
+                    : ex.Message;
+                PostRpcError(id, errMsg);
             }
         }
 
@@ -1634,22 +1677,26 @@ namespace LabTools
         // ========================================================================
         // NATIVE RPC HANDLERS
         // ========================================================================
-        private object HandleInit()
+        private async Task<object> HandleInitAsync()
         {
             _config = AppConfig.Load();
             string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config);
-            var history = LabEngine.ReadHistoryRecordsFromFile(historyPath);
-            int nextCanvas = ComputeNextCanvasNumber();
-            var hubOrders = ScanHubCanvasOrders();
-            string latestOrder = DetectLatestDownloadFolder();
+
+            // Spread independent startup SMB/local reads across cores in parallel for smoother launch
+            Task<List<HistoryRecord>> historyTask = Task.Run(() => LabEngine.ReadHistoryRecordsFromFile(historyPath));
+            Task<int> nextCanvasTask = Task.Run(ComputeNextCanvasNumber);
+            Task<List<object>> hubOrdersTask = Task.Run(ScanHubCanvasOrders);
+            Task<string> latestOrderTask = Task.Run(DetectLatestDownloadFolder);
+
+            await Task.WhenAll(historyTask, nextCanvasTask, hubOrdersTask, latestOrderTask).ConfigureAwait(false);
 
             return new
             {
                 config = SerializeConfigForUi(_config),
-                nextCanvasNumber = nextCanvas,
-                hubCanvasOrders = hubOrders,
-                lastOrderText = latestOrder,
-                history
+                nextCanvasNumber = nextCanvasTask.Result,
+                hubCanvasOrders = hubOrdersTask.Result,
+                lastOrderText = latestOrderTask.Result,
+                history = historyTask.Result
             };
         }
 
@@ -1746,6 +1793,14 @@ namespace LabTools
 
         private object HandleRefreshCanvasState()
         {
+            long nowTicks = DateTime.UtcNow.Ticks;
+            long prevTicks = Interlocked.Read(ref _lastCanvasFocusRefreshUtcTicks);
+            if (nowTicks - prevTicks < TimeSpan.FromMilliseconds(900).Ticks)
+            {
+                return new { unchanged = true };
+            }
+            Interlocked.Exchange(ref _lastCanvasFocusRefreshUtcTicks, nowTicks);
+
             EnsurePrintshopAndHubWatchersAttached();
             bool printshopChanged = TryScanPrintshopIfChanged(out int nextCanvas);
             bool hubChanged = TryScanHubCanvasIfChanged(out List<object> hubOrders);
@@ -1778,6 +1833,7 @@ namespace LabTools
                         if (Interlocked.CompareExchange(ref _canvasFocusRefreshBusy, 1, 0) != 0) return;
                         try
                         {
+                            Interlocked.Exchange(ref _lastCanvasFocusRefreshUtcTicks, DateTime.UtcNow.Ticks);
                             EnsurePrintshopAndHubWatchersAttached();
                             if (TryScanPrintshopIfChanged(out int nextCanvas))
                             {
@@ -1806,12 +1862,15 @@ namespace LabTools
             if (string.IsNullOrWhiteSpace(path)) return new { online = false };
 
             bool exists = false;
+            using var delayCts = new CancellationTokenSource();
             try
             {
                 Task<bool> checkTask = Task.Run(() => Directory.Exists(path));
-                Task completed = await Task.WhenAny(checkTask, Task.Delay(2500)).ConfigureAwait(false);
+                Task delayTask = Task.Delay(2500, delayCts.Token);
+                Task completed = await Task.WhenAny(checkTask, delayTask).ConfigureAwait(false);
                 if (completed == checkTask)
                 {
+                    delayCts.Cancel();
                     exists = await checkTask.ConfigureAwait(false);
                 }
             }
@@ -1822,174 +1881,192 @@ namespace LabTools
 
         private object HandleSearch(JsonObject payload)
         {
-            CancellationTokenSource cts;
+            var cts = new CancellationTokenSource();
             lock (_searchCtsLock)
             {
+                // Cancel prior in-flight search without disposing its CTS while it is still reading its token
                 try { _searchCts?.Cancel(); } catch { }
-                try { _searchCts?.Dispose(); } catch { }
-                cts = new CancellationTokenSource();
                 _searchCts = cts;
             }
-            CancellationToken token = cts.Token;
-
-            string query = (payload["query"]?.GetValue<string>() ?? "").Trim();
-            if (query.Length <= 3)
-            {
-                return new { files = Array.Empty<object>(), statusMessage = "Ready - Found 0 matching files." };
-            }
-
-            string queryWithoutExt = Regex.Replace(query, @"\.(txt|jpe?g)$", "", RegexOptions.IgnoreCase).Trim();
-            var matchedPaths = new List<string>();
-            string? foundCabin = null;
-            string? foundSize = null;
-            bool isOrder = false;
-            string canonicalOrderId = queryWithoutExt;
 
             try
             {
-                // 1. Cabin Search (4-5 chars)
-                if (LabEngine.CabinSearchRegex.IsMatch(query) ||
-                    (query.Length >= 4 && query.Length <= 5 && !query.Contains(' ') && !query.Contains(',')))
+                CancellationToken token = cts.Token;
+                string query = (payload["query"]?.GetValue<string>() ?? "").Trim();
+                if (query.Length <= 3)
                 {
-                    foundCabin = query;
-                    string safeCabin = LabEngine.SanitizePathToken(query);
-                    var searchRoots = new[]
-                    {
-                        Path.Combine(_config.PrintedFolder, safeCabin),
-                        Path.Combine(_config.DownloadsFolder, safeCabin)
-                    };
+                    return new { files = Array.Empty<object>(), statusMessage = "Ready - Found 0 matching files." };
+                }
 
-                    foreach (string root in searchRoots)
+                string queryWithoutExt = LabEngine.QueryExtRegex.Replace(query, "").Trim();
+                var matchedPaths = new List<string>();
+                string? foundCabin = null;
+                string? foundSize = null;
+                bool isOrder = false;
+                string canonicalOrderId = queryWithoutExt;
+
+                try
+                {
+                    // 1. Cabin Search (4-5 chars)
+                    if (LabEngine.CabinSearchRegex.IsMatch(query) ||
+                        (query.Length >= 4 && query.Length <= 5 && !query.Contains(' ') && !query.Contains(',')))
                     {
-                        if (token.IsCancellationRequested) break;
-                        if (!Directory.Exists(root)) continue;
-                        foreach (string file in LabEngine.FastEnumerateImageFiles(root, token))
+                        foundCabin = query;
+                        string safeCabin = LabEngine.SanitizePathToken(query);
+                        var searchRoots = new[]
+                        {
+                            Path.Combine(_config.PrintedFolder, safeCabin),
+                            Path.Combine(_config.DownloadsFolder, safeCabin)
+                        };
+
+                        var bag = new ConcurrentBag<string>();
+                        foreach (string root in searchRoots)
                         {
                             if (token.IsCancellationRequested) break;
-                            matchedPaths.Add(file);
+                            if (!Directory.Exists(root)) continue;
+                            LabEngine.FastEnumerateImageFilesParallel(root, file => bag.Add(file), token);
+                        }
+                        matchedPaths.AddRange(bag);
+                    }
+                    // 2. Order ID Search (7-8 digits)
+                    else if (LabEngine.OrderSearchRegex.IsMatch(queryWithoutExt))
+                    {
+                        isOrder = true;
+                        var orderHit = FindOrderById(queryWithoutExt, token);
+                        if (orderHit != null)
+                        {
+                            foundCabin = orderHit.Cabin;
+                            foundSize = string.IsNullOrWhiteSpace(orderHit.PrintSize) ? null : orderHit.PrintSize;
+                            canonicalOrderId = !string.IsNullOrWhiteSpace(orderHit.OrderId) ? orderHit.OrderId : queryWithoutExt;
+
+                            var targetPhotos = new HashSet<string>(
+                                orderHit.FilePaths
+                                    .Select(fp => LabEngine.SafeGetFileName(fp).Trim())
+                                    .Where(fn => !string.IsNullOrEmpty(fn) && fn.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0),
+                                StringComparer.OrdinalIgnoreCase
+                            );
+                            if (targetPhotos.Count > 0 && !token.IsCancellationRequested)
+                            {
+                                canonicalOrderId = ResolveLowestDuplicateOrderIdReadOnly(
+                                    orderHit,
+                                    canonicalOrderId,
+                                    targetPhotos,
+                                    token
+                                );
+                            }
+
+                            matchedPaths.AddRange(orderHit.FilePaths.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase));
                         }
                     }
-                }
-                // 2. Order ID Search (7-8 digits)
-                else if (LabEngine.OrderSearchRegex.IsMatch(queryWithoutExt))
-                {
-                    isOrder = true;
-                    var orderHit = FindOrderById(queryWithoutExt, token);
-                    if (orderHit != null)
+                    // 3. Strict exact photo filename search (PrintedFolder + all subfolders only, ignores extension)
+                    else
                     {
-                        foundCabin = orderHit.Cabin;
-                        foundSize = string.IsNullOrWhiteSpace(orderHit.PrintSize) ? null : orderHit.PrintSize;
-                        canonicalOrderId = !string.IsNullOrWhiteSpace(orderHit.OrderId) ? orderHit.OrderId : queryWithoutExt;
-
-                        var targetPhotos = new HashSet<string>(
-                            orderHit.FilePaths
-                                .Select(fp => Path.GetFileName(fp).Trim())
-                                .Where(fn => !string.IsNullOrEmpty(fn) && fn.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0),
-                            StringComparer.OrdinalIgnoreCase
-                        );
-                        if (targetPhotos.Count > 0 && !token.IsCancellationRequested)
+                        var exactSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string rawPart in LabEngine.TokenSplitRegex.Split(query))
                         {
-                            canonicalOrderId = ResolveLowestDuplicateOrderIdReadOnly(
-                                orderHit,
-                                canonicalOrderId,
-                                targetPhotos,
+                            string cleaned = rawPart.Trim().Trim('"');
+                            if (cleaned.Length == 0) continue;
+
+                            int slashIdx = cleaned.LastIndexOfAny(new[] { '\\', '/' });
+                            if (slashIdx >= 0 && slashIdx < cleaned.Length - 1)
+                            {
+                                cleaned = cleaned.Substring(slashIdx + 1).Trim();
+                            }
+                            if (cleaned.Length == 0) continue;
+
+                            string withoutImgExt = LabEngine.ImageExtStripRegex.Replace(cleaned, "").Trim();
+
+                            if (withoutImgExt.Length > 0) exactSet.Add(withoutImgExt);
+                            exactSet.Add(cleaned);
+                        }
+
+                        if (exactSet.Count > 0 &&
+                            !string.IsNullOrWhiteSpace(_config.PrintedFolder) &&
+                            Directory.Exists(_config.PrintedFolder))
+                        {
+                            var bag = new ConcurrentBag<string>();
+                            LabEngine.FastEnumerateImageFilesParallel(
+                                _config.PrintedFolder,
+                                file =>
+                                {
+                                    string fileName = LabEngine.SafeGetFileName(file);
+                                    string baseName = LabEngine.SafeGetFileNameWithoutExtension(file);
+                                    if (exactSet.Contains(baseName) || exactSet.Contains(fileName))
+                                    {
+                                        bag.Add(file);
+                                    }
+                                },
                                 token
                             );
+                            matchedPaths.AddRange(bag);
                         }
-
-                        matchedPaths.AddRange(orderHit.FilePaths.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase));
                     }
                 }
-                // 3. Exact photo tokens or filename substring
-                else
+                catch (OperationCanceledException)
                 {
-                    string[] tokens = Regex.Split(query, @"[,\s\t\r\n]+")
-                        .Select(t => Path.GetFileNameWithoutExtension(t).Trim())
-                        .Where(t => t.Length > 0)
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToArray();
-
-                    var exactSet = new HashSet<string>(tokens, StringComparer.OrdinalIgnoreCase);
-                    bool useExact = tokens.Length > 1 || (tokens.Length == 1 && Regex.IsMatch(tokens[0], @"^[pP]\d{6,12}$"));
-
-                    var roots = new[] { _config.PrintedFolder, _config.DownloadsFolder }
-                        .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
-                        .Distinct(StringComparer.OrdinalIgnoreCase);
-
-                    foreach (string root in roots)
+                    return new
                     {
-                        if (token.IsCancellationRequested) break;
-                        foreach (string file in LabEngine.FastEnumerateImageFiles(root, token))
-                        {
-                            if (token.IsCancellationRequested) break;
-                            string fileName = Path.GetFileName(file);
-                            string baseName = Path.GetFileNameWithoutExtension(file);
-                            if (useExact)
-                            {
-                                if (exactSet.Contains(baseName) || exactSet.Contains(fileName))
-                                    matchedPaths.Add(file);
-                            }
-                            else if (fileName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                matchedPaths.Add(file);
-                            }
-                        }
+                        files = Array.Empty<object>(),
+                        cancelled = true,
+                        statusMessage = ""
+                    };
+                }
+
+                if (token.IsCancellationRequested)
+                {
+                    return new
+                    {
+                        files = Array.Empty<object>(),
+                        cancelled = true,
+                        statusMessage = ""
+                    };
+                }
+
+                var uniqueFiles = LabEngine.DeduplicatePathsByFileName(
+                        matchedPaths,
+                        _config.PrintedFolder,
+                        _config.DownloadsFolder,
+                        sortByFileName: true
+                    )
+                    .Select(fp => new
+                    {
+                        id = fp + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                        FileName = LabEngine.SafeGetFileName(fp),
+                        FullPath = fp,
+                        Checked = true,
+                        Cabin = foundCabin,
+                        PreviewUrl = ToPhotoUrl(fp)
+                    })
+                    .ToList();
+
+                string statusMsg = isOrder
+                    ? (uniqueFiles.Count > 0
+                        ? $"Found Order {canonicalOrderId} with {uniqueFiles.Count} photo(s) (ready to print)."
+                        : $"Order {canonicalOrderId} not found in current cruise ({_config.CurrentVoyage}) or photos not in {_config.PrintedFolder}.")
+                    : $"Ready - Found {uniqueFiles.Count} matching files.";
+
+                return new
+                {
+                    files = uniqueFiles,
+                    cabin = foundCabin,
+                    size = foundSize,
+                    isOrder,
+                    orderId = canonicalOrderId,
+                    cancelled = false,
+                    statusMessage = statusMsg
+                };
+            }
+            finally
+            {
+                lock (_searchCtsLock)
+                {
+                    if (ReferenceEquals(_searchCts, cts))
+                    {
+                        _searchCts = null;
                     }
                 }
+                try { cts.Dispose(); } catch { }
             }
-            catch (OperationCanceledException)
-            {
-                return new
-                {
-                    files = Array.Empty<object>(),
-                    cancelled = true,
-                    statusMessage = ""
-                };
-            }
-
-            if (token.IsCancellationRequested)
-            {
-                return new
-                {
-                    files = Array.Empty<object>(),
-                    cancelled = true,
-                    statusMessage = ""
-                };
-            }
-
-            var uniqueFiles = LabEngine.DeduplicatePathsByFileName(
-                    matchedPaths,
-                    _config.PrintedFolder,
-                    _config.DownloadsFolder,
-                    sortByFileName: true
-                )
-                .Select(fp => new
-                {
-                    id = fp + "_" + Guid.NewGuid().ToString("N").Substring(0, 6),
-                    FileName = Path.GetFileName(fp),
-                    FullPath = fp,
-                    Checked = true,
-                    Cabin = foundCabin,
-                    PreviewUrl = ToPhotoUrl(fp)
-                })
-                .ToList();
-
-            string statusMsg = isOrder
-                ? (uniqueFiles.Count > 0
-                    ? $"Found Order {canonicalOrderId} with {uniqueFiles.Count} photo(s) (ready to print)."
-                    : $"Order {canonicalOrderId} not found in current cruise ({_config.CurrentVoyage}) or photos not in {_config.PrintedFolder}.")
-                : $"Ready - Found {uniqueFiles.Count} matching files.";
-
-            return new
-            {
-                files = uniqueFiles,
-                cabin = foundCabin,
-                size = foundSize,
-                isOrder,
-                orderId = canonicalOrderId,
-                cancelled = false,
-                statusMessage = statusMsg
-            };
         }
 
         /// <summary>
@@ -2102,7 +2179,7 @@ namespace LabTools
                 if (!string.IsNullOrEmpty(text))
                 {
                     var parsed = LabEngine.ParseOrderFileContent(indexedHit.FullPath, orderId, indexedHit.Cabin, text, printedDir);
-                    _parsedOrderDetailsCache[indexedHit.FullPath] = parsed;
+                    CacheParsedOrderDetails(indexedHit.FullPath, parsed);
                     return ResolveOrderPhotoPaths(parsed);
                 }
             }
@@ -2195,13 +2272,28 @@ namespace LabTools
             return null;
         }
 
+        private void CacheParsedOrderDetails(string key, CabinOrderInfo info)
+        {
+            if (string.IsNullOrWhiteSpace(key) || info == null) return;
+            if (_parsedOrderDetailsCache.Count >= MaxParsedOrderCacheEntries)
+            {
+                _parsedOrderDetailsCache.Clear();
+            }
+            _parsedOrderDetailsCache[key] = info;
+        }
+
         private void CacheResolvedPhotoPath(string fullPath)
         {
             if (string.IsNullOrWhiteSpace(fullPath)) return;
             try
             {
-                string fn = Path.GetFileName(fullPath);
-                string bn = Path.GetFileNameWithoutExtension(fullPath);
+                if (_photoPathCache.Count >= MaxPhotoPathCacheEntries)
+                {
+                    _photoPathCache.Clear();
+                }
+
+                string fn = LabEngine.SafeGetFileName(fullPath);
+                string bn = LabEngine.SafeGetFileNameWithoutExtension(fullPath);
                 int incomingPriority = LabEngine.GetPhotoSourcePriority(fullPath, _config.PrintedFolder, _config.DownloadsFolder);
 
                 void UpsertKey(string key)
@@ -2365,10 +2457,7 @@ namespace LabTools
 
                     foreach (string root in scanRoots)
                     {
-                        foreach (string fp in LabEngine.FastEnumerateImageFiles(root, CancellationToken.None))
-                        {
-                            CacheResolvedPhotoPath(fp);
-                        }
+                        LabEngine.FastEnumerateImageFilesParallel(root, CacheResolvedPhotoPath, CancellationToken.None);
                     }
                 }
             }
@@ -2400,40 +2489,52 @@ namespace LabTools
                         clean.Equals("filename", StringComparison.OrdinalIgnoreCase) ||
                         clean.Equals("filepath", StringComparison.OrdinalIgnoreCase)) continue;
                     if (clean.IndexOf("copyright release", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    targetNames.Add(Path.GetFileName(clean));
+                    string safeFn = LabEngine.SafeGetFileName(clean);
+                    if (!string.IsNullOrEmpty(safeFn)) targetNames.Add(safeFn);
                 }
             }
 
             var targetBases = new HashSet<string>(
-                targetNames.Select(Path.GetFileNameWithoutExtension).Where(x => !string.IsNullOrEmpty(x))!,
+                targetNames.Select(LabEngine.SafeGetFileNameWithoutExtension).Where(x => !string.IsNullOrEmpty(x)),
                 StringComparer.OrdinalIgnoreCase
             );
 
-            var matchedPaths = new List<string>();
-            var resolvedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var resolvedBaseNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var matchedBag = new ConcurrentBag<string>();
             var roots = new[] { _config.PrintedFolder, _config.DownloadsFolder }
                 .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
                 .Distinct(StringComparer.OrdinalIgnoreCase);
 
             foreach (string root in roots)
             {
-                foreach (string fp in LabEngine.FastEnumerateImageFiles(root, CancellationToken.None))
-                {
-                    string fn = Path.GetFileName(fp);
-                    string bn = Path.GetFileNameWithoutExtension(fp);
-                    if (targetNames.Contains(fn) || targetBases.Contains(bn))
+                LabEngine.FastEnumerateImageFilesParallel(
+                    root,
+                    fp =>
                     {
-                        matchedPaths.Add(fp);
-                        resolvedFileNames.Add(fn);
-                        if (!string.IsNullOrEmpty(bn)) resolvedBaseNames.Add(bn);
-                    }
-                }
+                        string fn = LabEngine.SafeGetFileName(fp);
+                        string bn = LabEngine.SafeGetFileNameWithoutExtension(fp);
+                        if (targetNames.Contains(fn) || targetBases.Contains(bn))
+                        {
+                            matchedBag.Add(fp);
+                        }
+                    },
+                    CancellationToken.None
+                );
+            }
+
+            var matchedPaths = matchedBag.ToList();
+            var resolvedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var resolvedBaseNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string fp in matchedPaths)
+            {
+                string fn = LabEngine.SafeGetFileName(fp);
+                string bn = LabEngine.SafeGetFileNameWithoutExtension(fp);
+                if (!string.IsNullOrEmpty(fn)) resolvedFileNames.Add(fn);
+                if (!string.IsNullOrEmpty(bn)) resolvedBaseNames.Add(bn);
             }
 
             foreach (string target in targetNames)
             {
-                string targetBase = Path.GetFileNameWithoutExtension(target);
+                string targetBase = LabEngine.SafeGetFileNameWithoutExtension(target);
                 if (!resolvedFileNames.Contains(target) &&
                     (string.IsNullOrEmpty(targetBase) || !resolvedBaseNames.Contains(targetBase)))
                 {
@@ -2674,12 +2775,13 @@ namespace LabTools
                     }
                 }
 
-                // Low-concurrency header reading (2 threads) so SMB never drops reads
+                // Bounded multi-core header reading (2-4 threads) so SMB never drops reads while scaling across cores
                 if (uncachedFiles.Count > 0)
                 {
+                    int orderWorkers = Math.Max(2, Math.Min(Environment.ProcessorCount / 2, 4));
                     Parallel.ForEach(
                         uncachedFiles,
-                        new ParallelOptions { MaxDegreeOfParallelism = 2 },
+                        new ParallelOptions { MaxDegreeOfParallelism = orderWorkers },
                         item =>
                         {
                             string cabin = LabEngine.ExtractCabinFastFromHeader(item.FullPath);
@@ -2809,7 +2911,7 @@ namespace LabTools
                             if (!string.IsNullOrEmpty(fullText))
                             {
                                 orderInfo = LabEngine.ParseOrderFileContent(entry.FullPath, entry.OrderId, targetCabin, fullText, printedDir);
-                                _parsedOrderDetailsCache[entry.FullPath] = orderInfo;
+                                CacheParsedOrderDetails(entry.FullPath, orderInfo);
                             }
                         }
                         if (orderInfo != null)
@@ -3131,25 +3233,29 @@ namespace LabTools
             Directory.CreateDirectory(destDir);
 
             var itemsArr = payload["items"] as JsonArray ?? new JsonArray();
-            var sourceFiles = new List<(string FileName, string FullPath)>();
+            var sourceFiles = new List<(string FileName, string FullPath, long Length)>();
             foreach (var node in itemsArr)
             {
                 if (node is not JsonObject obj) continue;
                 string fp = obj["FullPath"]?.GetValue<string>() ?? "";
-                string fn = obj["FileName"]?.GetValue<string>() ?? Path.GetFileName(fp);
+                string fn = obj["FileName"]?.GetValue<string>() ?? LabEngine.SafeGetFileName(fp);
                 if (!string.IsNullOrWhiteSpace(fp) && File.Exists(fp))
                 {
-                    sourceFiles.Add((fn, fp));
+                    long len = 0;
+                    try { len = new FileInfo(fp).Length; } catch { }
+                    sourceFiles.Add((fn, fp, len));
                 }
             }
 
             if (sourceFiles.Count == 0)
                 throw new FileNotFoundException("None of the selected files exist on disk.");
 
-            long totalBytes = sourceFiles.Sum(f => new FileInfo(f.FullPath).Length);
+            long totalBytes = sourceFiles.Sum(f => f.Length);
             if (totalBytes <= 0) totalBytes = 1;
             long copiedBytes = 0;
-            byte[] buffer = new byte[256 * 1024];
+            int completedFiles = 0;
+            int lastPct = 1;
+            object progressLock = new object();
 
             PostEvent("progress", new
             {
@@ -3158,37 +3264,90 @@ namespace LabTools
                 statusMessage = $"Copying to {desc}... 1% (1/{sourceFiles.Count} — {sourceFiles[0].FileName})"
             });
 
-            int lastPct = 1;
-            for (int i = 0; i < sourceFiles.Count; i++)
+            void ReportCopyProgress(long deltaBytes, string fileName, int currentIndex)
             {
-                var (fileName, srcPath) = sourceFiles[i];
-                string destPath = Path.Combine(destDir, fileName);
-
-                if (File.Exists(destPath) && LabEngine.AreFilesIdentical(srcPath, destPath))
+                long nextCopied = Interlocked.Add(ref copiedBytes, deltaBytes);
+                int pct = Math.Max(1, Math.Min(100, (int)Math.Round((nextCopied * 100.0) / totalBytes)));
+                lock (progressLock)
                 {
-                    copiedBytes += new FileInfo(srcPath).Length;
+                    if (pct > lastPct)
+                    {
+                        lastPct = pct;
+                        int shownCount = Math.Max(1, Math.Min(sourceFiles.Count, currentIndex));
+                        PostEvent("progress", new
+                        {
+                            visible = true,
+                            percent = pct,
+                            statusMessage = $"Copying to {desc}... {pct}% ({shownCount}/{sourceFiles.Count} — {fileName})"
+                        });
+                    }
                 }
-                else
+            }
+
+            void CopyOneFile((string FileName, string FullPath, long Length) item, int fileOrdinal)
+            {
+                const int CopyBufferSize = 256 * 1024;
+                string destPath = Path.Combine(destDir, item.FileName);
+
+                if (File.Exists(destPath) && LabEngine.AreFilesIdentical(item.FullPath, destPath))
                 {
-                    using var srcStream = new FileStream(srcPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, buffer.Length);
-                    using var dstStream = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, buffer.Length);
+                    int done = Interlocked.Increment(ref completedFiles);
+                    ReportCopyProgress(item.Length, item.FileName, done);
+                    return;
+                }
+
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+                try
+                {
+                    using var srcStream = new FileStream(
+                        item.FullPath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete,
+                        CopyBufferSize,
+                        FileOptions.SequentialScan
+                    );
+                    using var dstStream = new FileStream(
+                        destPath,
+                        FileMode.Create,
+                        FileAccess.Write,
+                        FileShare.None,
+                        CopyBufferSize,
+                        FileOptions.SequentialScan
+                    );
                     int read;
-                    while ((read = srcStream.Read(buffer, 0, buffer.Length)) > 0)
+                    while ((read = srcStream.Read(buffer, 0, CopyBufferSize)) > 0)
                     {
                         dstStream.Write(buffer, 0, read);
-                        copiedBytes += read;
-                        int pct = Math.Max(1, Math.Min(100, (int)Math.Round((copiedBytes * 100.0) / totalBytes)));
-                        if (pct != lastPct)
-                        {
-                            lastPct = pct;
-                            PostEvent("progress", new
-                            {
-                                visible = true,
-                                percent = pct,
-                                statusMessage = $"Copying to {desc}... {pct}% ({i + 1}/{sourceFiles.Count} — {fileName})"
-                            });
-                        }
+                        ReportCopyProgress(read, item.FileName, fileOrdinal);
                     }
+                    Interlocked.Increment(ref completedFiles);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            }
+
+            // USB flash drives perform fastest sequentially; multi-file local Downloads transfers scale across cores
+            if (!isUsb && sourceFiles.Count > 1)
+            {
+                int copyWorkers = Math.Max(2, Math.Min(Environment.ProcessorCount / 2, 3));
+                Parallel.ForEach(
+                    sourceFiles,
+                    new ParallelOptions { MaxDegreeOfParallelism = copyWorkers },
+                    item =>
+                    {
+                        int ordinal = Math.Min(sourceFiles.Count, Volatile.Read(ref completedFiles) + 1);
+                        CopyOneFile(item, ordinal);
+                    }
+                );
+            }
+            else
+            {
+                for (int i = 0; i < sourceFiles.Count; i++)
+                {
+                    CopyOneFile(sourceFiles[i], i + 1);
                 }
             }
 
@@ -3488,7 +3647,7 @@ namespace LabTools
                         try
                         {
                             string baseName = Path.GetFileNameWithoutExtension(fi.Name);
-                            var m = Regex.Match(baseName, @"^(\d{1,4})[_\-\s]");
+                            var m = LabEngine.CanvasPrefixRegex.Match(baseName);
                             if (m.Success && int.TryParse(m.Groups[1].Value, out int num) && num > highest)
                             {
                                 highest = num;
@@ -4082,6 +4241,15 @@ namespace LabTools
                     {
                         // Merge any records written by other lab PCs before saving back
                         MergeIncomingOrdersFromJsonFile(sharedPath);
+                    }
+
+                    // Also prune expired entries from in-memory store so long sessions never leak RAM
+                    foreach (var kv in _incomingOrdersById)
+                    {
+                        if (kv.Value == null || kv.Value.CapturedUtcTicks < pruneFloorUtcTicks)
+                        {
+                            _incomingOrdersById.TryRemove(kv.Key, out _);
+                        }
                     }
 
                     var allRecent = _incomingOrdersById.Values

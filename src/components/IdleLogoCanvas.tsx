@@ -541,6 +541,9 @@ export const IdleLogoCanvas: React.FC<IdleLogoCanvasProps> = React.memo(({ pause
     return () => {
       stopLoop();
       document.removeEventListener('visibilitychange', handleVisibility);
+      logoImg.onload = null;
+      staticBg.width = 0;
+      staticBg.height = 0;
     };
   }, [paused]);
 

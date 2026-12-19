@@ -840,24 +840,23 @@ export default function App() {
       } else if (eventName === 'filesDropped' && Array.isArray(obj.items)) {
         const dropped = obj.items as FileItem[];
         if (dropped.length === 0) return;
-        setFiles((prev) => {
-          const { merged, addedCount } = mergeFileItemsByFileName(
-            prev,
-            dropped,
-            foldersRef.current.printed,
-            foldersRef.current.downloads
-          );
-          if (merged.length > 0) {
-            const last = merged[merged.length - 1];
-            setSelectedFileId(last.id);
-            setPreviewUrl(last.PreviewUrl || toNativePhotoUrl(last.FullPath));
-            setPreviewLabel(last.FileName);
-          }
-          setStatusMessage(
-            `Added ${addedCount} image(s) from Windows Explorer. Selected for print.`
-          );
-          return merged;
-        });
+        const { merged, addedCount } = mergeFileItemsByFileName(
+          filesRef.current,
+          dropped,
+          foldersRef.current.printed,
+          foldersRef.current.downloads
+        );
+        filesRef.current = merged;
+        setFiles(merged);
+        if (merged.length > 0) {
+          const last = merged[merged.length - 1];
+          setSelectedFileId(last.id);
+          setPreviewUrl(last.PreviewUrl || toNativePhotoUrl(last.FullPath));
+          setPreviewLabel(last.FileName);
+        }
+        setStatusMessage(
+          `Added ${addedCount} image(s) from Windows Explorer. Selected for print.`
+        );
       }
     });
 
@@ -1425,44 +1424,51 @@ export default function App() {
           }
         }
       }
-      // 3. Exact Photo Tokens or Filename Substring Search — unchanged logic, indexed fast path
+      // 3. Strict Exact Photo Filename Search (PrintedFolder + subfolders only, ignores extension)
       else {
-        const tokens = query
-          .split(/[,\s\t\r\n]+/)
-          .map((t) => t.replace(/\.[^.]+$/, '').trim())
-          .filter(Boolean);
+        const printedRootNorm = config.PrintedFolder.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const isInPrintedFolder = (fullPath: string) => {
+          if (!printedRootNorm) return false;
+          const pNorm = fullPath.replace(/\\/g, '/').toLowerCase();
+          return pNorm === printedRootNorm || pNorm.startsWith(`${printedRootNorm}/`);
+        };
+
+        const exactKeys = new Set<string>();
+        for (const rawPart of query.split(/[,\s\t\r\n]+/)) {
+          let cleaned = rawPart.trim().replace(/^"+|"+$/g, '');
+          if (!cleaned) continue;
+          const lastSlash = Math.max(cleaned.lastIndexOf('\\'), cleaned.lastIndexOf('/'));
+          if (lastSlash >= 0 && lastSlash < cleaned.length - 1) {
+            cleaned = cleaned.slice(lastSlash + 1).trim();
+          }
+          if (!cleaned) continue;
+          const withoutImgExt = cleaned
+            .replace(/\.(jpe?g|png|bmp|gif|tiff?|webp)$/i, '')
+            .trim();
+          if (withoutImgExt) exactKeys.add(withoutImgExt.toLowerCase());
+          exactKeys.add(cleaned.toLowerCase());
+        }
 
         const seenPaths = new Set<string>();
         const collected: VirtualPhotoAsset[] = [];
 
-        for (const tok of tokens) {
-          const lower = tok.toLowerCase();
-          const byBase = searchIndexes.byFileBase.get(lower);
+        for (const key of exactKeys) {
+          const byBase = searchIndexes.byFileBase.get(key);
           if (byBase) {
             for (const p of byBase) {
-              if (!seenPaths.has(p.fullPath)) {
+              if (isInPrintedFolder(p.fullPath) && !seenPaths.has(p.fullPath)) {
                 seenPaths.add(p.fullPath);
                 collected.push(p);
               }
             }
           }
-          const byName = searchIndexes.byFileName.get(lower);
+          const byName = searchIndexes.byFileName.get(key);
           if (byName) {
             for (const p of byName) {
-              if (!seenPaths.has(p.fullPath)) {
+              if (isInPrintedFolder(p.fullPath) && !seenPaths.has(p.fullPath)) {
                 seenPaths.add(p.fullPath);
                 collected.push(p);
               }
-            }
-          }
-        }
-
-        if (!EXACT_PHOTO_REGEX.test(tokens[0] || '')) {
-          const qLower = query.toLowerCase();
-          for (const p of photoCatalog) {
-            if (!seenPaths.has(p.fullPath) && p.fileName.toLowerCase().includes(qLower)) {
-              seenPaths.add(p.fullPath);
-              collected.push(p);
             }
           }
         }
@@ -3295,6 +3301,46 @@ export default function App() {
                         }
                       });
                     }
+                  }}
+                  onPaste={(e) => {
+                    const rawClipboard = e.clipboardData?.getData('text') ?? '';
+                    if (!/[\r\n\t]/.test(rawClipboard)) return;
+                    e.preventDefault();
+
+                    const pastedItems = rawClipboard
+                      .split(/[\r\n\t,]+/)
+                      .map((part) => part.trim())
+                      .filter(Boolean);
+                    if (pastedItems.length === 0) return;
+
+                    const joined = pastedItems.join(', ');
+                    const el = e.currentTarget;
+                    const start = el.selectionStart ?? searchText.length;
+                    const end = el.selectionEnd ?? searchText.length;
+                    const before = searchText.slice(0, start);
+                    const after = searchText.slice(end);
+
+                    const prefix =
+                      before.trim().length > 0 && !/[,\s]$/.test(before) ? ', ' : '';
+                    const suffix =
+                      after.trim().length > 0 && !/^[,\s]/.test(after) ? ', ' : '';
+                    const nextVal = `${before}${prefix}${joined}${suffix}${after}`;
+                    const caretPos = before.length + prefix.length + joined.length;
+                    const pastedAtEnd = end >= searchText.length;
+
+                    setSearchText(nextVal);
+                    window.requestAnimationFrame(() => {
+                      const input = searchInputRef.current;
+                      if (!input) return;
+                      try {
+                        input.setSelectionRange(caretPos, caretPos);
+                      } catch {
+                        // ignore selection range errors
+                      }
+                      if (pastedAtEnd) {
+                        input.scrollLeft = input.scrollWidth;
+                      }
+                    });
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {

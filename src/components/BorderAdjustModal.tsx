@@ -474,9 +474,19 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
     onApply(flattenedUrl);
   }, [onApply]);
 
-  // Load Photo & Border PNG
+  // Load Photo & Border PNG (and release high-res decoded bitmaps immediately when closed)
   useEffect(() => {
-    if (!open || !photoUrl || !borderUrl) return;
+    if (!open || !photoUrl || !borderUrl) {
+      photoImgRef.current = null;
+      borderImgRef.current = null;
+      slotsRef.current = [];
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
     let cancelled = false;
     setReady(false);
     setLoadError(null);
@@ -485,6 +495,8 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
 
     const pImg = new Image();
     const bImg = new Image();
+    pImg.decoding = 'async';
+    bImg.decoding = 'async';
     let loadedCount = 0;
 
     const onBothLoaded = () => {
@@ -535,6 +547,10 @@ export const BorderAdjustModal: React.FC<BorderAdjustModalProps> = ({
 
     return () => {
       cancelled = true;
+      pImg.onload = null;
+      pImg.onerror = null;
+      bImg.onload = null;
+      bImg.onerror = null;
     };
   }, [open, photoUrl, borderUrl, borderPath, photoFileName, layoutMode, customSlots]);
 

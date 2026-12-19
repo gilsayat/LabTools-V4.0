@@ -110,6 +110,7 @@ namespace LabTools
         private int _pixelWidth = LogicalWidth;
         private int _pixelHeight = LogicalHeight;
         private readonly Bitmap? _stage2BadgeBitmap;
+        private Bitmap? _frameBufferBitmap;
 
         public event Action? ReadyToRevealMain;
 
@@ -148,6 +149,8 @@ namespace LabTools
             {
                 _frameTimer.Stop();
                 _frameTimer.Dispose();
+                _frameBufferBitmap?.Dispose();
+                _frameBufferBitmap = null;
                 _stage2BadgeBitmap?.Dispose();
             };
         }
@@ -316,9 +319,16 @@ namespace LabTools
         {
             if (IsDisposed || !IsHandleCreated) return;
 
-            using var bmp = new Bitmap(_pixelWidth, _pixelHeight, PixelFormat.Format32bppPArgb);
-            bmp.SetResolution(96f, 96f);
+            if (_frameBufferBitmap == null ||
+                _frameBufferBitmap.Width != _pixelWidth ||
+                _frameBufferBitmap.Height != _pixelHeight)
+            {
+                _frameBufferBitmap?.Dispose();
+                _frameBufferBitmap = new Bitmap(_pixelWidth, _pixelHeight, PixelFormat.Format32bppPArgb);
+                _frameBufferBitmap.SetResolution(96f, 96f);
+            }
 
+            Bitmap bmp = _frameBufferBitmap;
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.Transparent);

@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
@@ -11,6 +12,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 
 namespace LabTools
@@ -189,6 +191,50 @@ namespace LabTools
         public static readonly Regex ExactPhotoRegex = new Regex(@"^[pP]\d{9}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         public static readonly Regex HtmlRowRegex = new Regex(@"<tr\b[^>]*>(.*?)</tr>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
         public static readonly Regex HtmlCellRegex = new Regex(@"<td\b[^>]*>(.*?)</td>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+        public static readonly Regex HtmlBrRegex = new Regex(@"<br\s*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        public static readonly Regex HtmlTagRegex = new Regex(@"<[^>]+>", RegexOptions.Compiled);
+        public static readonly Regex OrderFirstNameRegex = new Regex(@"OrderFirstName\s*=\s*([^\r\n]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        public static readonly Regex OrderQtyRegex = new Regex(@"Qty\s*=\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        public static readonly Regex CanvasPrefixRegex = new Regex(@"^(\d{1,4})[_\-\s]", RegexOptions.Compiled);
+        public static readonly Regex QueryExtRegex = new Regex(@"\.(txt|jpe?g)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        public static readonly Regex ImageExtStripRegex = new Regex(@"\.(jpe?g|png|bmp|gif|tiff?|webp)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        public static readonly Regex TokenSplitRegex = new Regex(@"[,\s\t\r\n]+", RegexOptions.Compiled);
+
+        public static string SafeGetFileName(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            try
+            {
+                return Path.GetFileName(path.Trim());
+            }
+            catch
+            {
+                string trimmed = path.Trim();
+                int idx = trimmed.LastIndexOfAny(new[] { '\\', '/' });
+                return idx >= 0 && idx < trimmed.Length - 1 ? trimmed.Substring(idx + 1) : trimmed;
+            }
+        }
+
+        public static string SafeGetFileNameWithoutExtension(string? path)
+        {
+            string fileName = SafeGetFileName(path);
+            if (string.IsNullOrEmpty(fileName)) return string.Empty;
+            int dot = fileName.LastIndexOf('.');
+            return dot > 0 ? fileName.Substring(0, dot) : fileName;
+        }
+
+        public static bool SafeIsPathRooted(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                return Path.IsPathRooted(path.Trim());
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         public static string SanitizePathToken(string? input, string fallback = "")
         {
@@ -262,8 +308,8 @@ namespace LabTools
         public static string StripHtmlTags(string input)
         {
             if (string.IsNullOrEmpty(input)) return string.Empty;
-            string withPipes = Regex.Replace(input, @"<br\s*/?>", " | ", RegexOptions.IgnoreCase);
-            string stripped = Regex.Replace(withPipes, @"<[^>]+>", string.Empty);
+            string withPipes = HtmlBrRegex.Replace(input, " | ");
+            string stripped = HtmlTagRegex.Replace(withPipes, string.Empty);
             return WebUtility.HtmlDecode(stripped).Trim();
         }
 
@@ -427,7 +473,39 @@ namespace LabTools
             }
 
             html.AppendLine("</table></body></html>");
-            Program.SafeWriteAllText(xlsPath, html.ToString());
+            string finalHtml = html.ToString();
+            string tempXlsPath = xlsPath + "." + Environment.MachineName + ".tmp";
+            bool atomicReplaced = false;
+            try
+            {
+                Program.SafeWriteAllText(tempXlsPath, finalHtml);
+                for (int attempt = 1; attempt <= 5; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(xlsPath)) File.Delete(xlsPath);
+                        File.Move(tempXlsPath, xlsPath);
+                        atomicReplaced = true;
+                        break;
+                    }
+                    catch (IOException) when (attempt < 5)
+                    {
+                        Thread.Sleep(120 * attempt);
+                    }
+                }
+            }
+            catch
+            {
+                atomicReplaced = false;
+            }
+            finally
+            {
+                if (!atomicReplaced)
+                {
+                    try { if (File.Exists(tempXlsPath)) File.Delete(tempXlsPath); } catch { }
+                    Program.SafeWriteAllText(xlsPath, finalHtml);
+                }
+            }
 
             try
             {
@@ -472,7 +550,7 @@ namespace LabTools
             foreach (string raw in paths)
             {
                 if (string.IsNullOrWhiteSpace(raw)) continue;
-                string fn = Path.GetFileName(raw).Trim();
+                string fn = SafeGetFileName(raw).Trim();
                 if (string.IsNullOrEmpty(fn)) continue;
 
                 int prio = GetPhotoSourcePriority(raw, printedFolder, downloadsFolder);
@@ -642,6 +720,85 @@ namespace LabTools
             }
         }
 
+        /// <summary>
+        /// Multi-core parallel recursive image enumerator: scans root files directly, then fans out
+        /// top-level subdirectories across bounded CPU worker threads so large SMB/local trees scan
+        /// several times faster with identical file filtering and cancellation semantics.
+        /// </summary>
+        public static void FastEnumerateImageFilesParallel(string root, Action<string> onFile, CancellationToken token)
+        {
+            if (string.IsNullOrWhiteSpace(root) || token.IsCancellationRequested || !Directory.Exists(root))
+                return;
+
+            // 1. Scan files directly in root
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(root))
+                {
+                    if (token.IsCancellationRequested) return;
+                    string fileName = SafeGetFileName(file);
+                    if (fileName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    string ext = Path.GetExtension(fileName);
+                    if (ImageExtensions.Contains(ext) || ExactPhotoRegex.IsMatch(fileName))
+                    {
+                        onFile(file);
+                    }
+                }
+            }
+            catch { }
+
+            if (token.IsCancellationRequested) return;
+
+            // 2. Collect top-level subdirectories and fan out across CPU cores (bounded to stay polite to SMB shares)
+            var topDirs = new List<string>();
+            try
+            {
+                foreach (string dir in Directory.EnumerateDirectories(root))
+                {
+                    if (token.IsCancellationRequested) return;
+                    if (!ShouldSkipEnumeratedDirectory(dir))
+                    {
+                        topDirs.Add(dir);
+                    }
+                }
+            }
+            catch { }
+
+            if (topDirs.Count == 0 || token.IsCancellationRequested) return;
+
+            if (topDirs.Count == 1)
+            {
+                foreach (string file in FastEnumerateImageFiles(topDirs[0], token))
+                {
+                    if (token.IsCancellationRequested) break;
+                    onFile(file);
+                }
+                return;
+            }
+
+            int maxWorkers = Math.Max(2, Math.Min(Environment.ProcessorCount, 6));
+            try
+            {
+                Parallel.ForEach(
+                    topDirs,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = maxWorkers,
+                        CancellationToken = token
+                    },
+                    subDir =>
+                    {
+                        foreach (string file in FastEnumerateImageFiles(subDir, token))
+                        {
+                            if (token.IsCancellationRequested) break;
+                            onFile(file);
+                        }
+                    }
+                );
+            }
+            catch (OperationCanceledException) { }
+        }
+
         public static HubCanvasItem ParseHubCanvasFile(string fullPath)
         {
             string fileName = Path.GetFileName(fullPath);
@@ -760,7 +917,7 @@ namespace LabTools
                     if (eqIdx >= 0)
                     {
                         string rawPath = line.Substring(eqIdx + 1).Trim().Trim('"', '\'');
-                        string fName = Path.GetFileName(rawPath);
+                        string fName = SafeGetFileName(rawPath);
                         if (!string.IsNullOrEmpty(fName) && fName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
                             photoNames.Add(fName);
                     }
@@ -771,7 +928,7 @@ namespace LabTools
             {
                 foreach (Match m in PhotoRegex.Matches(fullText))
                 {
-                    string fName = Path.GetFileName(m.Groups[1].Value.Trim());
+                    string fName = SafeGetFileName(m.Groups[1].Value.Trim());
                     if (!string.IsNullOrEmpty(fName) && fName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
                         photoNames.Add(fName);
                 }
@@ -800,7 +957,7 @@ namespace LabTools
             foreach (string fp in filePaths)
             {
                 if (string.IsNullOrWhiteSpace(fp)) continue;
-                string fName = Path.GetFileName(fp.Trim());
+                string fName = SafeGetFileName(fp.Trim());
                 if (!string.IsNullOrEmpty(fName) && fName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     uniqueNames.Add(fName.ToLowerInvariant());
@@ -875,6 +1032,7 @@ namespace LabTools
             if (targetPhotos.Count == 0 || string.IsNullOrWhiteSpace(ordersDir) || !Directory.Exists(ordersDir))
                 return bestOrderId;
 
+            var candidates = new List<(string TxtPath, string OrderId)>();
             var pendingDirs = new Stack<DirectoryInfo>();
             var visitedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             pendingDirs.Push(new DirectoryInfo(ordersDir));
@@ -909,7 +1067,7 @@ namespace LabTools
                                 continue;
                             }
 
-                            string candidateOrderId = Path.GetFileNameWithoutExtension(txtPath).Trim();
+                            string candidateOrderId = SafeGetFileNameWithoutExtension(txtPath).Trim();
                             if (string.IsNullOrEmpty(candidateOrderId) ||
                                 !OrderSearchRegex.IsMatch(candidateOrderId))
                             {
@@ -923,15 +1081,7 @@ namespace LabTools
                             }
 
                             if (!IsOrderFileWithinCruiseWindow(txtPath, cruiseCutoff)) continue;
-
-                            string content = Program.SafeReadAllText(txtPath);
-                            if (string.IsNullOrWhiteSpace(content)) continue;
-
-                            var otherPhotos = ExtractOrderPhotoFileNames(content);
-                            if (otherPhotos.Count == targetPhotos.Count && otherPhotos.SetEquals(targetPhotos))
-                            {
-                                bestOrderId = candidateOrderId;
-                            }
+                            candidates.Add((txtPath, candidateOrderId));
                         }
                     }
                     finally
@@ -970,6 +1120,48 @@ namespace LabTools
                 }
             }
 
+            if (candidates.Count == 0 || token.IsCancellationRequested)
+                return bestOrderId;
+
+            // Evaluate lowest-ID candidates first across bounded CPU cores so we converge rapidly
+            candidates.Sort((a, b) => CompareOrderIdsAscending(a.OrderId, b.OrderId));
+            object bestLock = new object();
+            int maxWorkers = Math.Max(2, Math.Min(Environment.ProcessorCount, 4));
+            try
+            {
+                Parallel.ForEach(
+                    candidates,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = maxWorkers,
+                        CancellationToken = token
+                    },
+                    cand =>
+                    {
+                        if (token.IsCancellationRequested) return;
+                        string snapshotBest;
+                        lock (bestLock) { snapshotBest = bestOrderId; }
+                        if (CompareOrderIdsAscending(cand.OrderId, snapshotBest) >= 0) return;
+
+                        string content = Program.SafeReadAllText(cand.TxtPath);
+                        if (string.IsNullOrWhiteSpace(content)) return;
+
+                        var otherPhotos = ExtractOrderPhotoFileNames(content);
+                        if (otherPhotos.Count == targetPhotos.Count && otherPhotos.SetEquals(targetPhotos))
+                        {
+                            lock (bestLock)
+                            {
+                                if (CompareOrderIdsAscending(cand.OrderId, bestOrderId) < 0)
+                                {
+                                    bestOrderId = cand.OrderId;
+                                }
+                            }
+                        }
+                    }
+                );
+            }
+            catch (OperationCanceledException) { }
+
             return bestOrderId;
         }
 
@@ -988,10 +1180,10 @@ namespace LabTools
             var printNameMatch = PrintNameMatchRegex.Match(fullText);
             if (printNameMatch.Success) info.PrintName = printNameMatch.Groups[1].Value.Trim();
 
-            var typeMatch = Regex.Match(fullText, @"OrderFirstName\s*=\s*([^\r\n]+)", RegexOptions.IgnoreCase);
+            var typeMatch = OrderFirstNameRegex.Match(fullText);
             if (typeMatch.Success) info.OrderType = typeMatch.Groups[1].Value.Trim();
 
-            var qtyMatch = Regex.Match(fullText, @"Qty\s*=\s*(\d+)", RegexOptions.IgnoreCase);
+            var qtyMatch = OrderQtyRegex.Match(fullText);
             if (qtyMatch.Success && int.TryParse(qtyMatch.Groups[1].Value, out int q)) info.Qty = q;
 
             var rawFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1016,7 +1208,7 @@ namespace LabTools
             {
                 foreach (Match m in PhotoRegex.Matches(fullText))
                 {
-                    string fName = Path.GetFileName(m.Groups[1].Value.Trim());
+                    string fName = SafeGetFileName(m.Groups[1].Value.Trim());
                     if (!string.IsNullOrEmpty(fName) && fName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) < 0)
                         rawFiles.Add(fName);
                 }
@@ -1025,10 +1217,16 @@ namespace LabTools
             var candidatePaths = new List<string>(rawFiles.Count);
             foreach (string item in rawFiles)
             {
-                if (Path.IsPathRooted(item))
+                if (SafeIsPathRooted(item))
+                {
                     candidatePaths.Add(item);
+                }
                 else
-                    candidatePaths.Add(Path.Combine(printedDir, Path.GetFileName(item)));
+                {
+                    string safeName = SafeGetFileName(item);
+                    if (!string.IsNullOrEmpty(safeName))
+                        candidatePaths.Add(Path.Combine(printedDir, safeName));
+                }
             }
 
             info.FilePaths.AddRange(
@@ -1105,14 +1303,30 @@ namespace LabTools
             {
                 string cabinDestDir = Path.Combine(config.ToPrintFolder, safeCabin);
                 Directory.CreateDirectory(cabinDestDir);
+                var validSources = new List<(string SrcPath, string DestFile)>();
                 foreach (string srcPath in filePaths)
                 {
                     if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath)) continue;
-                    string fileName = Path.GetFileName(srcPath);
-                    if (fileName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    string fileName = SafeGetFileName(srcPath);
+                    if (string.IsNullOrEmpty(fileName) ||
+                        fileName.IndexOf("Copyright Release", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     string destFile = Path.Combine(cabinDestDir, fileName);
                     if (!File.Exists(destFile))
-                        File.Copy(srcPath, destFile, false);
+                        validSources.Add((srcPath, destFile));
+                }
+
+                if (validSources.Count == 1)
+                {
+                    CopyFileSharedBuffered(validSources[0].SrcPath, validSources[0].DestFile);
+                }
+                else if (validSources.Count > 1)
+                {
+                    int maxWorkers = Math.Max(2, Math.Min(Environment.ProcessorCount / 2, 3));
+                    Parallel.ForEach(
+                        validSources,
+                        new ParallelOptions { MaxDegreeOfParallelism = maxWorkers },
+                        item => CopyFileSharedBuffered(item.SrcPath, item.DestFile)
+                    );
                 }
             }
             catch (Exception ex)
