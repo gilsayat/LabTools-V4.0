@@ -41,7 +41,7 @@ const GUIDE_SECTIONS: {
     icon: <RefreshCw size={14} />,
     points: [
       'Open Settings / Folders to confirm your Master Sync Folder (ActiveVoyage.txt), production folders, and Machine A–D hotfolders.',
-      'Click Sync All Folders to publish shared network paths across all office PCs (v3.92 – v4.3 compatible) without overwriting each workstation’s local Machine, USB Drive, HybridShip, or Theme.',
+      'Click Sync All Folders to publish shared network paths across all office PCs (v3.92 – v4.4 compatible) without overwriting each workstation’s local Machine, USB Drive, HybridShip, or Theme.',
       'Update the active Cruise/Voyage code at the start of a cruise inside Voyage Order History (Ctrl+H) — every synced workstation updates automatically.',
     ],
   },
@@ -100,41 +100,10 @@ const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'Esc', action: 'Close active dialog' },
 ];
 
-const WHATS_NEW_V43: { label: string; detail: string }[] = [
-  {
-    label: 'New App Logo & Animations',
-    detail: 'Fresh teal GS + LT app icon, splash screen, and animated Live Preview.',
-  },
-  {
-    label: 'Smarter Order & Photo Filtering',
-    detail:
-      'Hides duplicate photo results and duplicate Pixels orders, while keeping orders printed in LabTools or saved in History visible.',
-  },
-  {
-    label: 'Better Order Detection',
-    detail:
-      'Catches new incoming orders automatically so Check Orders still finds them even after Pixels moves the files.',
-  },
-  {
-    label: 'Custom Border Cutouts & Paper Size',
-    detail:
-      'Draw rectangle or circle/oval photo zones on any border PNG and choose the print size directly.',
-  },
-  {
-    label: 'Auto USB Detection',
-    detail:
-      'Automatically selects a newly plugged-in USB drive and shows its letter and name in the status bar, while still letting you change it manually anytime.',
-  },
-  {
-    label: 'Faster Previews & Smoother Performance',
-    detail:
-      'Quicker photo previews, faster USB copying, and smoother startup and shutdown.',
-  },
-  {
-    label: 'Cleaner Inputs & General Fixes',
-    detail:
-      'Centered Qty box, numbers-only Cabin fields, more reliable post-print search, and stability fixes.',
-  },
+const WHATS_NEW_V44: string[] = [
+  'Fixed minor bugs and issues.',
+  'Added a Posted Canvas tab in Voyage Order History to track and re-post canvas orders.',
+  'Improved print reliability and smarter duplicate print warnings.',
 ];
 
 export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) => {
@@ -198,7 +167,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
             dispatch prints and custom borders, copy digital orders to USB/DL, and post canvas orders smoothly on shift.
           </p>
 
-          {/* What's New in v4.3 Summary Card */}
+          {/* What's New in v4.4 Summary Card */}
           <div
             className="rounded-[10px] border p-3 space-y-1.5"
             style={{
@@ -216,23 +185,22 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, palette, onClose }) 
                 style={{ color: palette.textAccentHeader }}
               >
                 <Sparkles size={14} />
-                <span>What&apos;s New in v4.3</span>
+                <span>What&apos;s New in v4.4</span>
               </div>
               <span
                 className="text-[10.5px] font-mono tabular-nums"
                 style={{ color: palette.textSecondary }}
               >
-                Updated from v4.2
+                Updated from v4.3
               </span>
             </div>
             <ul
               className="space-y-1 text-[11.5px] leading-snug list-disc pl-4"
               style={{ color: palette.textPrimary }}
             >
-              {WHATS_NEW_V43.map((item) => (
-                <li key={item.label} className="opacity-95">
-                  <strong className="font-semibold">{item.label}:</strong>{' '}
-                  <span style={{ color: palette.textSecondary }}>{item.detail}</span>
+              {WHATS_NEW_V44.map((item) => (
+                <li key={item} className="opacity-95">
+                  {item}
                 </li>
               ))}
             </ul>

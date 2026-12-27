@@ -98,7 +98,7 @@ namespace LabTools
             if (!createdNew)
             {
                 MessageBox.Show(
-                    "LabTools v4.3 is already running on this workstation.",
+                    "LabTools v4.4 is already running on this workstation.",
                     MainForm.AppTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information
@@ -215,12 +215,20 @@ namespace LabTools
                 _splash = new SplashForm();
                 _mainForm = new LabWebViewForm(startHiddenForSplash: true);
 
+                _splash.SetDockTargetProvider(
+                    () => _mainForm.GetCenteredMainBounds(),
+                    () => _mainForm.GetHeaderLogoTargetScreenRect()
+                );
+
                 _mainForm.AppReady += () => _splash.NotifyAppReady();
                 _mainForm.StartupFailed += () => _splash.SafeClose();
-                _splash.ReadyToRevealMain += () =>
+                _splash.ReadyToRevealMain += (fastSkip) =>
                 {
-                    _mainForm.RevealWithFade();
-                    _splash.BeginFadeOut();
+                    _mainForm.RevealWithFade(fastSkip ? 160 : 380);
+                    if (fastSkip)
+                    {
+                        _splash.BeginFadeOut();
+                    }
                 };
                 _mainForm.FormClosed += (_, _) =>
                 {

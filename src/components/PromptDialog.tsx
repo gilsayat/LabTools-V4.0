@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, CheckCircle2, Download, HelpCircle, Info, XCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Check, CheckCircle2, Download, HelpCircle, Info, XCircle } from 'lucide-react';
 import { ModalPromptConfig, ThemePalette } from '../types';
 import { triggerFileDownload } from '../lib/ticketEngine';
 
@@ -14,6 +14,14 @@ export const PromptDialog: React.FC<PromptDialogProps> = ({
   palette,
   onClose,
 }) => {
+  const [optionChecked, setOptionChecked] = useState<boolean>(
+    prompt?.checkboxOption?.defaultChecked ?? false
+  );
+
+  useEffect(() => {
+    setOptionChecked(prompt?.checkboxOption?.defaultChecked ?? false);
+  }, [prompt]);
+
   if (!prompt) return null;
 
   const icon =
@@ -54,6 +62,49 @@ export const PromptDialog: React.FC<PromptDialogProps> = ({
           <p className="text-[13px] whitespace-pre-line leading-relaxed">
             {prompt.message}
           </p>
+
+          {prompt.checkboxOption && (
+            <label
+              className="flex items-start gap-3 px-3 py-2.5 min-h-[44px] rounded-[8px] border cursor-pointer select-none transition-colors duration-150 focus-within:ring-2 focus-within:ring-[#00A884]/60"
+              style={{
+                backgroundColor: palette.secondaryBackground,
+                borderColor: optionChecked ? palette.accentTeal : palette.cardBorderColor,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={optionChecked}
+                onChange={(e) => setOptionChecked(e.target.checked)}
+                className="sr-only"
+              />
+              <span
+                aria-hidden="true"
+                className="mt-[1px] w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition-colors duration-150"
+                style={{
+                  backgroundColor: optionChecked ? palette.accentTeal : 'transparent',
+                  borderColor: optionChecked ? palette.accentTeal : palette.textSecondary,
+                }}
+              >
+                {optionChecked && <Check size={12} strokeWidth={3} className="text-white" />}
+              </span>
+              <span className="flex flex-col min-w-0">
+                <span
+                  className="text-[12.5px] font-semibold leading-snug"
+                  style={{ color: palette.textPrimary }}
+                >
+                  {prompt.checkboxOption.label}
+                </span>
+                {prompt.checkboxOption.description && (
+                  <span
+                    className="text-[11.5px] leading-snug mt-0.5"
+                    style={{ color: palette.textSecondary }}
+                  >
+                    {prompt.checkboxOption.description}
+                  </span>
+                )}
+              </span>
+            </label>
+          )}
 
           {prompt.ticketPreview && (
             <div className="space-y-1.5">
@@ -124,8 +175,9 @@ export const PromptDialog: React.FC<PromptDialogProps> = ({
                 type="button"
                 onClick={() => {
                   const fn = prompt.onConfirm;
+                  const checkedSnapshot = optionChecked;
                   onClose();
-                  fn?.();
+                  fn?.(checkedSnapshot);
                 }}
                 className="px-4 py-1.5 rounded text-[12px] font-bold text-white cursor-pointer"
                 style={{ backgroundColor: palette.accentTeal }}
@@ -138,8 +190,9 @@ export const PromptDialog: React.FC<PromptDialogProps> = ({
               type="button"
               onClick={() => {
                 const fn = prompt.onConfirm;
+                const checkedSnapshot = optionChecked;
                 onClose();
-                fn?.();
+                fn?.(checkedSnapshot);
               }}
               className="px-5 py-1.5 rounded text-[12px] font-bold text-white cursor-pointer"
               style={{ backgroundColor: palette.accentBlue }}

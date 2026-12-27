@@ -27,14 +27,21 @@ namespace LabTools
         //   0..920ms   : Stage 1 (pixels) crisp full opacity
         //   920..1100ms: Stage 1 fades cleanly out to 0
         //   1000..1640ms: 6-blade mechanical iris release + twin machined shockwaves + sparks
-        //   1140..2640ms: Stage 2 (Mechanical Sci-Fi GS + LT teal / Lab Tools v4.3)
+        //   1140..2640ms: Stage 2 (Mechanical Sci-Fi GS + LT teal / Lab Tools v4.4)
+        //   2640..3640ms: Stage 3 (~1.0s smooth shrink & glide of emblem to upper-left app header icon)
         private const int Stage1FadeStartMs = 920;
         private const int Stage1FadeEndMs = 1100;
         private const int Stage2StartMs = 1140;
         private const int Stage2FadeInMs = 220;
         private const int MinDisplayMs = 2640;
         private const int MaxWaitMs = 7000;
-        private const int FadeOutDurationMs = 220;
+        private const int FadeOutDurationMs = 200;
+        private const int DockDurationMs = 1000;
+        private const int DockDisengageMs = 170;
+        private const int DockGlideStartMs = 90;
+        private const int DockGlideDurationMs = 660;
+        private const int DockMainRevealAtMs = 340;
+        private const int DockHandoffStartMs = 800;
 
         private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TOPMOST = 0x00000008;
@@ -111,8 +118,26 @@ namespace LabTools
         private int _pixelHeight = LogicalHeight;
         private readonly Bitmap? _stage2BadgeBitmap;
         private Bitmap? _frameBufferBitmap;
+        private Func<Rectangle>? _getMainBounds;
+        private Func<Rectangle>? _getLogoTargetRect;
+        private bool _docking;
+        private long _dockStartMs;
+        private long _dockStage2ElapsedAtStart;
+        private float _dockOriginCenterX;
+        private float _dockOriginCenterY;
+        private float _dockStartBadgeCenterX;
+        private float _dockStartBadgeCenterY;
+        private float _dockTargetBadgeCenterX;
+        private float _dockTargetBadgeCenterY;
+        private float _dockTargetBadgeSize = 20f;
 
-        public event Action? ReadyToRevealMain;
+        public event Action<bool>? ReadyToRevealMain;
+
+        public void SetDockTargetProvider(Func<Rectangle> getMainBounds, Func<Rectangle> getLogoTargetRect)
+        {
+            _getMainBounds = getMainBounds;
+            _getLogoTargetRect = getLogoTargetRect;
+        }
 
         public SplashForm()
         {
@@ -131,7 +156,15 @@ namespace LabTools
             MouseDown += (_, _) =>
             {
                 _skipRequested = true;
-                TryTriggerReveal();
+                if (!_revealFired)
+                {
+                    _revealFired = true;
+                    ReadyToRevealMain?.Invoke(true);
+                }
+                else
+                {
+                    BeginFadeOut();
+                }
             };
 
             _frameTimer = new System.Windows.Forms.Timer { Interval = 16 };
@@ -284,9 +317,40 @@ namespace LabTools
             {
                 float fadeT = ClampFloat((elapsed - _fadeOutStartMs) / (float)FadeOutDurationMs, 0f, 1f);
                 float masterAlpha = 1f - EaseOutCubic(fadeT);
-                RenderCurrentFrame(elapsed, masterAlpha);
+                if (_docking)
+                {
+                    RenderDockFrame(elapsed, masterAlpha);
+                }
+                else
+                {
+                    RenderCurrentFrame(elapsed, masterAlpha);
+                }
                 if (fadeT >= 1f)
                 {
+                    _frameTimer.Stop();
+                    Close();
+                }
+                return;
+            }
+
+            if (_docking)
+            {
+                long dockMs = elapsed - _dockStartMs;
+                if (!_revealFired && dockMs >= DockMainRevealAtMs)
+                {
+                    _revealFired = true;
+                    ReadyToRevealMain?.Invoke(false);
+                }
+
+                RenderDockFrame(elapsed, 1f);
+
+                if (dockMs >= DockDurationMs)
+                {
+                    if (!_revealFired)
+                    {
+                        _revealFired = true;
+                        ReadyToRevealMain?.Invoke(false);
+                    }
                     _frameTimer.Stop();
                     Close();
                 }
@@ -302,17 +366,219 @@ namespace LabTools
 
         private void TryTriggerReveal()
         {
-            if (_revealFired) return;
+            if (_revealFired || _docking) return;
             long elapsed = _clock.ElapsedMilliseconds;
 
-            bool readyNormally = _appReady && (elapsed >= MinDisplayMs || (_skipRequested && elapsed >= 180));
+            if (_skipRequested && _appReady && elapsed >= 180)
+            {
+                _revealFired = true;
+                ReadyToRevealMain?.Invoke(true);
+                return;
+            }
+
+            bool readyNormally = _appReady && elapsed >= MinDisplayMs;
             bool timedOut = elapsed >= MaxWaitMs;
 
             if (readyNormally || timedOut)
             {
-                _revealFired = true;
-                ReadyToRevealMain?.Invoke();
+                BeginDockTransition(elapsed);
             }
+        }
+
+        private void BeginDockTransition(long elapsed)
+        {
+            if (_docking || _fadingOut || IsDisposed || !IsHandleCreated) return;
+
+            Rectangle mainBounds;
+            Rectangle targetLogoRect;
+            try
+            {
+                if (_getMainBounds == null || _getLogoTargetRect == null)
+                {
+                    _revealFired = true;
+                    ReadyToRevealMain?.Invoke(true);
+                    return;
+                }
+                mainBounds = _getMainBounds();
+                targetLogoRect = _getLogoTargetRect();
+            }
+            catch
+            {
+                _revealFired = true;
+                ReadyToRevealMain?.Invoke(true);
+                return;
+            }
+
+            // Capture exact screen coordinates of Stage 2 before expanding layered canvas (zero jump)
+            float screenStage2OriginX = Left + (LogicalWidth / 2f) * _dpiScale;
+            float screenStage2OriginY = Top + (LogicalHeight / 2f) * _dpiScale;
+            long s2Elapsed = Math.Max(0, elapsed - Stage2StartMs);
+            float floatDy = s2Elapsed > 420
+                ? (float)Math.Sin((s2Elapsed - 420) * Math.PI / 950.0) * -2.2f
+                : 0f;
+            float screenStartBadgeX = screenStage2OriginX;
+            float screenStartBadgeY = screenStage2OriginY + (BadgeCenterY + floatDy) * _dpiScale;
+
+            Rectangle unionRect = Rectangle.Union(Bounds, mainBounds);
+            unionRect.Inflate(24, 24);
+            Screen screen = Screen.FromControl(this) ?? Screen.PrimaryScreen ?? Screen.AllScreens[0];
+            Rectangle clamped = Rectangle.Intersect(unionRect, screen.Bounds);
+            if (clamped.Width < 200 || clamped.Height < 200)
+            {
+                clamped = unionRect;
+            }
+
+            Left = clamped.Left;
+            Top = clamped.Top;
+            _pixelWidth = clamped.Width;
+            _pixelHeight = clamped.Height;
+            Size = new Size(_pixelWidth, _pixelHeight);
+
+            _dockOriginCenterX = (screenStage2OriginX - Left) / _dpiScale;
+            _dockOriginCenterY = (screenStage2OriginY - Top) / _dpiScale;
+            _dockStartBadgeCenterX = (screenStartBadgeX - Left) / _dpiScale;
+            _dockStartBadgeCenterY = (screenStartBadgeY - Top) / _dpiScale;
+            _dockTargetBadgeCenterX = (targetLogoRect.Left + targetLogoRect.Width / 2f - Left) / _dpiScale;
+            _dockTargetBadgeCenterY = (targetLogoRect.Top + targetLogoRect.Height / 2f - Top) / _dpiScale;
+            _dockTargetBadgeSize = Math.Max(14f, targetLogoRect.Width / _dpiScale);
+
+            _dockStage2ElapsedAtStart = s2Elapsed;
+            _dockStartMs = elapsed;
+            _docking = true;
+
+            RenderDockFrame(elapsed, 1f);
+        }
+
+        private void RenderDockFrame(long elapsedMs, float masterOpacity)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+
+            if (_frameBufferBitmap == null ||
+                _frameBufferBitmap.Width != _pixelWidth ||
+                _frameBufferBitmap.Height != _pixelHeight)
+            {
+                _frameBufferBitmap?.Dispose();
+                _frameBufferBitmap = new Bitmap(_pixelWidth, _pixelHeight, PixelFormat.Format32bppPArgb);
+                _frameBufferBitmap.SetResolution(96f, 96f);
+            }
+
+            long dockMs = Math.Max(0, elapsedMs - _dockStartMs);
+            float disengageT = ClampFloat(dockMs / (float)DockDisengageMs, 0f, 1f);
+            float disengageAlpha = 1f - EaseOutCubic(disengageT);
+
+            float glideT = ClampFloat((dockMs - DockGlideStartMs) / (float)DockGlideDurationMs, 0f, 1f);
+            float easedGlide = EaseInOutCubic(glideT);
+
+            float handoffT = ClampFloat((dockMs - DockHandoffStartMs) / (float)(DockDurationMs - DockHandoffStartMs), 0f, 1f);
+            float badgeAlpha = 1f - EaseOutCubic(handoffT);
+
+            Bitmap bmp = _frameBufferBitmap;
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.ScaleTransform(_dpiScale, _dpiScale);
+
+                // 1. Smoothly disengage & fade out Stage 2 title, clamps, and gear rings
+                if (disengageAlpha > 0.01f)
+                {
+                    GraphicsState decState = g.Save();
+                    try
+                    {
+                        g.TranslateTransform(_dockOriginCenterX, _dockOriginCenterY);
+                        long frozenS2 = _dockStage2ElapsedAtStart + dockMs;
+
+                        DrawMechanicalClamps(g, frozenS2, disengageAlpha);
+
+                        GraphicsState gearState = g.Save();
+                        try
+                        {
+                            float floatDy = _dockStage2ElapsedAtStart > 420
+                                ? (float)Math.Sin((_dockStage2ElapsedAtStart - 420) * Math.PI / 950.0) * -2.2f
+                                : 0f;
+                            g.TranslateTransform(0f, BadgeCenterY + floatDy);
+                            DrawMechanicalGearAssembly(g, frozenS2, disengageAlpha);
+                        }
+                        finally
+                        {
+                            g.Restore(gearState);
+                        }
+
+                        DrawStage2TypographyOnly(g, frozenS2, disengageAlpha);
+                    }
+                    finally
+                    {
+                        g.Restore(decState);
+                    }
+                }
+
+                // 2. Smooth arc glide & proportional shrink of GS LT emblem to upper-left corner
+                float arcLift = (float)Math.Sin(glideT * Math.PI) * 16f;
+                float curX = _dockStartBadgeCenterX + (_dockTargetBadgeCenterX - _dockStartBadgeCenterX) * easedGlide;
+                float curY = _dockStartBadgeCenterY + (_dockTargetBadgeCenterY - _dockStartBadgeCenterY) * easedGlide - arcLift;
+                float curSize = 112f + (_dockTargetBadgeSize - 112f) * easedGlide;
+                float curScale = Math.Max(0.1f, curSize / 112f);
+
+                if (badgeAlpha > 0.01f)
+                {
+                    GraphicsState badgeState = g.Save();
+                    try
+                    {
+                        g.TranslateTransform(curX, curY);
+                        g.ScaleTransform(curScale, curScale);
+
+                        float glowAlpha = badgeAlpha * (1f - easedGlide * 0.88f);
+                        if (glowAlpha > 0.02f)
+                        {
+                            DrawRadialGlow(
+                                g,
+                                new RectangleF(-106f, -106f, 212f, 212f),
+                                Color.FromArgb(ClampAlpha(glowAlpha * 130f), 16, 185, 129),
+                                Color.FromArgb(ClampAlpha(glowAlpha * 64f), 20, 184, 166)
+                            );
+                        }
+
+                        float shadowAlpha = badgeAlpha * (1f - easedGlide * 0.72f);
+                        if (shadowAlpha > 0.02f)
+                        {
+                            RectangleF shadowRect = new RectangleF(-58f, -52f, 116f, 116f);
+                            using GraphicsPath shadowPath = CreateRoundedRect(shadowRect, 26f);
+                            using var shadowBrush = new PathGradientBrush(shadowPath);
+                            shadowBrush.CenterColor = Color.FromArgb(ClampAlpha(shadowAlpha * 145f), 0, 0, 0);
+                            shadowBrush.SurroundColors = new[] { Color.FromArgb(0, 0, 0, 0) };
+                            g.FillPath(shadowBrush, shadowPath);
+                        }
+
+                        DrawStage2EmblemSurface(g, badgeAlpha, _stage2BadgeBitmap);
+                    }
+                    finally
+                    {
+                        g.Restore(badgeState);
+                    }
+                }
+
+                // 3. Subtle emerald-teal arrival confirmation pulse around the docked header logo
+                float pulseT = (dockMs - (DockGlideStartMs + DockGlideDurationMs - 30f)) / 200f;
+                if (pulseT > 0f && pulseT < 1f)
+                {
+                    float pulseEased = EaseOutCubic(pulseT);
+                    float pulseAlpha = (pulseT < 0.25f ? pulseT / 0.25f : 1f - (pulseT - 0.25f) / 0.75f) * 0.78f;
+                    if (pulseAlpha > 0.01f)
+                    {
+                        float r = (_dockTargetBadgeSize * 0.52f) + pulseEased * 13f;
+                        RectangleF ring = new RectangleF(_dockTargetBadgeCenterX - r, _dockTargetBadgeCenterY - r, r * 2f, r * 2f);
+                        using var glowPen = new Pen(Color.FromArgb(ClampAlpha(pulseAlpha * 110f), 0, 212, 159), 3.6f);
+                        using var corePen = new Pen(Color.FromArgb(ClampAlpha(pulseAlpha * 230f), 94, 234, 212), 1.4f);
+                        g.DrawEllipse(glowPen, ring);
+                        g.DrawEllipse(corePen, ring);
+                    }
+                }
+            }
+
+            ApplyLayeredBitmap(bmp, (byte)ClampInt((int)Math.Round(masterOpacity * 255f), 0, 255));
         }
 
         private void RenderCurrentFrame(long elapsedMs, float masterOpacity)
@@ -1078,113 +1344,186 @@ namespace LabTools
                     g.Restore(badgeState);
                 }
 
-                // Floating "Lab Tools v4.3" + "LABTECH ORDER PRINTING SYSTEM"
-                // Measured in exact GraphicsUnit.Pixel with generous horizontal & vertical spacing so zero overlap can ever happen
-                float textT = EaseOutCubic(ClampFloat((stageElapsedMs - 70f) / 360f, 0f, 1f));
-                float textDy = (1f - textT) * 10f;
-                float textAlpha = alpha * textT;
-
-                if (textAlpha > 0.01f)
-                {
-                    using var titleFont = new Font("Segoe UI", 26f, FontStyle.Bold, GraphicsUnit.Pixel);
-                    using var verFont = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-                    using var subFont = new Font("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
-                    using var measureFmt = (StringFormat)StringFormat.GenericTypographic.Clone();
-                    measureFmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
-
-                    SizeF titleSize = g.MeasureString("Lab Tools", titleFont, PointF.Empty, measureFmt);
-                    SizeF verSize = g.MeasureString("v4.3", verFont, PointF.Empty, measureFmt);
-
-                    float titleLineH = titleFont.GetHeight(g);
-                    float subLineH = subFont.GetHeight(g);
-
-                    // True baseline alignment between 26px "Lab Tools" and 14.5px "v4.3"
-                    float titleAscent = titleFont.Size * titleFont.FontFamily.GetCellAscent(FontStyle.Bold) / titleFont.FontFamily.GetEmHeight(FontStyle.Bold);
-                    float verAscent = verFont.Size * verFont.FontFamily.GetCellAscent(FontStyle.Bold) / verFont.FontFamily.GetEmHeight(FontStyle.Bold);
-
-                    float gap = 10f;
-                    float totalW = titleSize.Width + gap + verSize.Width;
-                    float startX = -totalW / 2f;
-                    float titleY = 46f + textDy;
-                    float verY = titleY + (titleAscent - verAscent);
-                    float flareY = titleY + titleLineH + 4.5f;
-                    float subY = flareY + 7.5f;
-
-                    DrawShadowedTextAt(
-                        g,
-                        "Lab Tools",
-                        titleFont,
-                        Color.FromArgb(ClampAlpha(textAlpha * 255f), 255, 255, 255),
-                        startX,
-                        titleY,
-                        measureFmt,
-                        textAlpha
-                    );
-                    DrawShadowedTextAt(
-                        g,
-                        "v4.3",
-                        verFont,
-                        Color.FromArgb(ClampAlpha(textAlpha * 255f), 94, 234, 212),
-                        startX + titleSize.Width + gap,
-                        verY,
-                        measureFmt,
-                        textAlpha
-                    );
-
-                    // Expanding precision-machined emerald-teal rail divider with diamond end-ticks
-                    float flareT = EaseOutCubic(ClampFloat((stageElapsedMs - 160f) / 480f, 0f, 1f));
-                    if (flareT > 0.02f)
-                    {
-                        float halfFlareW = 72f * flareT;
-                        RectangleF flareRect = new RectangleF(-halfFlareW, flareY, halfFlareW * 2f, 1.8f);
-                        using var flareBrush = new LinearGradientBrush(
-                            flareRect,
-                            Color.FromArgb(ClampAlpha(textAlpha * 45f), 94, 234, 212),
-                            Color.FromArgb(ClampAlpha(textAlpha * 45f), 94, 234, 212),
-                            0f
-                        );
-                        flareBrush.InterpolationColors = new ColorBlend
-                        {
-                            Positions = new[] { 0f, 0.5f, 1f },
-                            Colors = new[]
-                            {
-                                Color.FromArgb(ClampAlpha(textAlpha * 50f), 94, 234, 212),
-                                Color.FromArgb(ClampAlpha(textAlpha * 235f), 94, 234, 212),
-                                Color.FromArgb(ClampAlpha(textAlpha * 50f), 94, 234, 212)
-                            }
-                        };
-                        g.FillRectangle(flareBrush, flareRect);
-
-                        // Symmetrical diamond mechanical end-ticks
-                        using var tickBrush = new SolidBrush(Color.FromArgb(ClampAlpha(textAlpha * 225f), 94, 234, 212));
-                        float tickCy = flareY + 0.9f;
-                        float tickOffset = halfFlareW + 5.5f;
-                        foreach (float tx in new[] { -tickOffset, tickOffset })
-                        {
-                            PointF[] diamond =
-                            {
-                                new PointF(tx, tickCy - 2.4f),
-                                new PointF(tx + 2.4f, tickCy),
-                                new PointF(tx, tickCy + 2.4f),
-                                new PointF(tx - 2.4f, tickCy)
-                            };
-                            g.FillPolygon(tickBrush, diamond);
-                        }
-                    }
-
-                    DrawShadowedTextFont(
-                        g,
-                        "LABTECH ORDER PRINTING SYSTEM",
-                        subFont,
-                        Color.FromArgb(ClampAlpha(textAlpha * 240f), 226, 232, 240),
-                        new RectangleF(-215f, subY, 430f, subLineH + 4f),
-                        textAlpha
-                    );
-                }
+                DrawStage2TypographyOnly(g, stageElapsedMs, alpha);
             }
             finally
             {
                 g.Restore(state);
+            }
+        }
+
+        private static void DrawStage2EmblemSurface(Graphics g, float alpha, Bitmap? badgeBitmap)
+        {
+            RectangleF outerRect = new RectangleF(-56f, -56f, 112f, 112f);
+            RectangleF innerRect = new RectangleF(-53.4f, -53.4f, 106.8f, 106.8f);
+
+            if (badgeBitmap != null)
+            {
+                var prevInterp = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                using var imgAttrs = new ImageAttributes();
+                imgAttrs.SetWrapMode(WrapMode.TileFlipXY);
+                var cm = new ColorMatrix { Matrix33 = ClampFloat(alpha, 0f, 1f) };
+                imgAttrs.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+
+                g.DrawImage(
+                    badgeBitmap,
+                    new PointF[]
+                    {
+                        new PointF(outerRect.Left, outerRect.Top),
+                        new PointF(outerRect.Right, outerRect.Top),
+                        new PointF(outerRect.Left, outerRect.Bottom)
+                    },
+                    new RectangleF(0f, 0f, badgeBitmap.Width, badgeBitmap.Height),
+                    GraphicsUnit.Pixel,
+                    imgAttrs
+                );
+                g.InterpolationMode = prevInterp;
+            }
+            else
+            {
+                using (GraphicsPath outerPath = CreateRoundedRect(outerRect, 25f))
+                using (var rimBrush = new LinearGradientBrush(
+                    outerRect,
+                    Color.FromArgb(ClampAlpha(alpha * 255f), 0, 214, 159),
+                    Color.FromArgb(ClampAlpha(alpha * 255f), 0, 137, 123),
+                    45f))
+                {
+                    g.FillPath(rimBrush, outerPath);
+                }
+
+                using (GraphicsPath innerPath = CreateRoundedRect(innerRect, 21f))
+                {
+                    using (var innerBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 248, 252, 251)))
+                    {
+                        g.FillPath(innerBrush, innerPath);
+                    }
+
+                    using (var gsFont = new Font("Segoe UI", 42f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var navyBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 15, 38, 66)))
+                    using (var sf = CreateCenterFormat())
+                    {
+                        g.DrawString("GS", gsFont, navyBrush, new RectangleF(-52f, -44f, 104f, 58f), sf);
+                    }
+
+                    RectangleF pillRect = new RectangleF(-22f, 14f, 44f, 24f);
+                    using (GraphicsPath pillPath = CreateRoundedRect(pillRect, 8f))
+                    using (var pillBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 0, 198, 152)))
+                    using (var ltFont = new Font("Segoe UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var whiteBrush = new SolidBrush(Color.FromArgb(ClampAlpha(alpha * 255f), 255, 255, 255)))
+                    using (var sf = CreateCenterFormat())
+                    {
+                        g.FillPath(pillBrush, pillPath);
+                        g.DrawString("LT", ltFont, whiteBrush, pillRect, sf);
+                    }
+                }
+            }
+        }
+
+        private static void DrawStage2TypographyOnly(Graphics g, long stageElapsedMs, float alpha)
+        {
+            // Floating "Lab Tools v4.4" + "LABTECH ORDER PRINTING SYSTEM"
+            // Measured in exact GraphicsUnit.Pixel with generous horizontal & vertical spacing so zero overlap can ever happen
+            float textT = EaseOutCubic(ClampFloat((stageElapsedMs - 70f) / 360f, 0f, 1f));
+            float textDy = (1f - textT) * 10f;
+            float textAlpha = alpha * textT;
+
+            if (textAlpha > 0.01f)
+            {
+                using var titleFont = new Font("Segoe UI", 26f, FontStyle.Bold, GraphicsUnit.Pixel);
+                using var verFont = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+                using var subFont = new Font("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+                using var measureFmt = (StringFormat)StringFormat.GenericTypographic.Clone();
+                measureFmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
+
+                SizeF titleSize = g.MeasureString("Lab Tools", titleFont, PointF.Empty, measureFmt);
+                SizeF verSize = g.MeasureString("v4.4", verFont, PointF.Empty, measureFmt);
+
+                float titleLineH = titleFont.GetHeight(g);
+                float subLineH = subFont.GetHeight(g);
+
+                // True baseline alignment between 26px "Lab Tools" and 14.5px "v4.4"
+                float titleAscent = titleFont.Size * titleFont.FontFamily.GetCellAscent(FontStyle.Bold) / titleFont.FontFamily.GetEmHeight(FontStyle.Bold);
+                float verAscent = verFont.Size * verFont.FontFamily.GetCellAscent(FontStyle.Bold) / verFont.FontFamily.GetEmHeight(FontStyle.Bold);
+
+                float gap = 10f;
+                float totalW = titleSize.Width + gap + verSize.Width;
+                float startX = -totalW / 2f;
+                float titleY = 46f + textDy;
+                float verY = titleY + (titleAscent - verAscent);
+                float flareY = titleY + titleLineH + 4.5f;
+                float subY = flareY + 7.5f;
+
+                DrawShadowedTextAt(
+                    g,
+                    "Lab Tools",
+                    titleFont,
+                    Color.FromArgb(ClampAlpha(textAlpha * 255f), 255, 255, 255),
+                    startX,
+                    titleY,
+                    measureFmt,
+                    textAlpha
+                );
+                DrawShadowedTextAt(
+                    g,
+                    "v4.4",
+                    verFont,
+                    Color.FromArgb(ClampAlpha(textAlpha * 255f), 94, 234, 212),
+                    startX + titleSize.Width + gap,
+                    verY,
+                    measureFmt,
+                    textAlpha
+                );
+
+                // Expanding precision-machined emerald-teal rail divider with diamond end-ticks
+                float flareT = EaseOutCubic(ClampFloat((stageElapsedMs - 160f) / 480f, 0f, 1f));
+                if (flareT > 0.02f)
+                {
+                    float halfFlareW = 72f * flareT;
+                    RectangleF flareRect = new RectangleF(-halfFlareW, flareY, halfFlareW * 2f, 1.8f);
+                    using var flareBrush = new LinearGradientBrush(
+                        flareRect,
+                        Color.FromArgb(ClampAlpha(textAlpha * 45f), 94, 234, 212),
+                        Color.FromArgb(ClampAlpha(textAlpha * 45f), 94, 234, 212),
+                        0f
+                    );
+                    flareBrush.InterpolationColors = new ColorBlend
+                    {
+                        Positions = new[] { 0f, 0.5f, 1f },
+                        Colors = new[]
+                        {
+                            Color.FromArgb(ClampAlpha(textAlpha * 50f), 94, 234, 212),
+                            Color.FromArgb(ClampAlpha(textAlpha * 235f), 94, 234, 212),
+                            Color.FromArgb(ClampAlpha(textAlpha * 50f), 94, 234, 212)
+                        }
+                    };
+                    g.FillRectangle(flareBrush, flareRect);
+
+                    // Symmetrical diamond mechanical end-ticks
+                    using var tickBrush = new SolidBrush(Color.FromArgb(ClampAlpha(textAlpha * 225f), 94, 234, 212));
+                    float tickCy = flareY + 0.9f;
+                    float tickOffset = halfFlareW + 5.5f;
+                    foreach (float tx in new[] { -tickOffset, tickOffset })
+                    {
+                        PointF[] diamond =
+                        {
+                            new PointF(tx, tickCy - 2.4f),
+                            new PointF(tx + 2.4f, tickCy),
+                            new PointF(tx, tickCy + 2.4f),
+                            new PointF(tx - 2.4f, tickCy)
+                        };
+                        g.FillPolygon(tickBrush, diamond);
+                    }
+                }
+
+                DrawShadowedTextFont(
+                    g,
+                    "LABTECH ORDER PRINTING SYSTEM",
+                    subFont,
+                    Color.FromArgb(ClampAlpha(textAlpha * 240f), 226, 232, 240),
+                    new RectangleF(-215f, subY, 430f, subLineH + 4f),
+                    textAlpha
+                );
             }
         }
 

@@ -36,7 +36,9 @@ namespace LabTools
         private const int DBT_DEVTYP_VOLUME = 0x00000002;
         private const ushort DBTF_NET = 0x0002;
         private const int HTCAPTION = 0x2;
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWCP_ROUND = 2;
         private const int CS_DROPSHADOW = 0x00020000;
 
@@ -268,12 +270,30 @@ namespace LabTools
             AppReady?.Invoke();
         }
 
-        public void RevealWithFade()
+        public Rectangle GetCenteredMainBounds()
+        {
+            ApplyDpiWindowSizing(centerOnScreen: true);
+            return Bounds;
+        }
+
+        public Rectangle GetHeaderLogoTargetScreenRect()
+        {
+            ApplyDpiWindowSizing(centerOnScreen: true);
+            float dpiScale = Program.GetEffectiveDpiScale(this);
+            float scale = dpiScale * (float)_desiredZoomFactor;
+            // Matches 1px shell border + pl-3.5 (14px) left padding and 20x20 icon centered in 38px header
+            int logoX = Left + (int)Math.Round(15f * scale);
+            int logoY = Top + (int)Math.Round(10f * scale);
+            int logoSize = Math.Max(16, (int)Math.Round(20f * scale));
+            return new Rectangle(logoX, logoY, logoSize, logoSize);
+        }
+
+        public void RevealWithFade(int durationMs = 460)
         {
             if (_isDisposing || IsDisposed || _revealed) return;
             if (InvokeRequired)
             {
-                try { BeginInvoke(new Action(RevealWithFade)); } catch { }
+                try { BeginInvoke(new Action(() => RevealWithFade(durationMs))); } catch { }
                 return;
             }
 
@@ -282,7 +302,8 @@ namespace LabTools
             BringToFront();
             Activate();
 
-            double opacity = 0.0;
+            int safeDuration = Math.Max(120, durationMs);
+            var sw = Stopwatch.StartNew();
             _revealFadeTimer = new System.Windows.Forms.Timer { Interval = 16 };
             _revealFadeTimer.Tick += (_, _) =>
             {
@@ -291,10 +312,13 @@ namespace LabTools
                     _revealFadeTimer?.Stop();
                     return;
                 }
-                opacity = Math.Min(1.0, opacity + 0.11);
-                Opacity = opacity;
-                if (opacity >= 1.0)
+                double t = Math.Min(1.0, sw.ElapsedMilliseconds / (double)safeDuration);
+                double inv = 1.0 - t;
+                double eased = 1.0 - inv * inv * inv;
+                Opacity = eased;
+                if (t >= 1.0)
                 {
+                    Opacity = 1.0;
                     _revealFadeTimer?.Stop();
                     _revealFadeTimer?.Dispose();
                     _revealFadeTimer = null;
@@ -483,12 +507,64 @@ namespace LabTools
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try
+            ApplyNativeWindowThemeChrome(_config.IsDarkModePreference);
+        }
+
+        private void ApplyNativeWindowThemeChrome(bool isDark)
+        {
+            if (_isDisposing || IsDisposed) return;
+
+            void ApplyOnUi()
             {
-                int preference = DWMWCP_ROUND;
-                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
+                if (_isDisposing || IsDisposed) return;
+                Color bg = isDark
+                    ? Color.FromArgb(0x1D, 0x1F, 0x24)
+                    : Color.FromArgb(0xF2, 0xF4, 0xF8);
+
+                try
+                {
+                    BackColor = bg;
+                    if (_webView != null)
+                    {
+                        _webView.DefaultBackgroundColor = bg;
+                    }
+                }
+                catch { }
+
+                if (!IsHandleCreated) return;
+
+                try
+                {
+                    int preference = DWMWCP_ROUND;
+                    DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
+                }
+                catch { }
+
+                try
+                {
+                    int darkFlag = isDark ? 1 : 0;
+                    DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkFlag, sizeof(int));
+                }
+                catch { }
+
+                try
+                {
+                    // Explicitly set neutral Windows 11 DWM border color (COLORREF = 0x00BBGGRR)
+                    // matching #3D424D (Dark) / #C8D3E1 (Light) so Windows never paints a blue accent edge
+                    int borderColorRef = isDark ? 0x004D423D : 0x00E1D3C8;
+                    DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderColorRef, sizeof(int));
+                }
+                catch { }
             }
-            catch { }
+
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(ApplyOnUi)); } catch { }
+            }
+            else
+            {
+                ApplyOnUi();
+            }
         }
 
         private void IndexEmbeddedAssets()
@@ -562,7 +638,7 @@ namespace LabTools
             {
                 StartupFailed?.Invoke();
                 MessageBox.Show(
-                    "Microsoft Edge WebView2 Runtime is required to run LabTools v4.3.\n\nPlease install the Evergreen WebView2 Runtime and relaunch.",
+                    "Microsoft Edge WebView2 Runtime is required to run LabTools v4.4.\n\nPlease install the Evergreen WebView2 Runtime and relaunch.",
                     MainForm.AppTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
@@ -1461,9 +1537,13 @@ namespace LabTools
                             "postHubCanvas" => HandlePostHubCanvas(payload),
                             "printCanvas8x10" => HandlePrintCanvas8x10(payload),
                             "getHistory" => HandleGetHistory(payload),
+                            "getCanvasHistory" => HandleGetCanvasHistory(payload),
+                            "repostCanvas" => HandleRepostCanvas(payload),
+                            "resolveCanvasPhoto" => HandleResolveCanvasPhoto(payload),
                             "setVoyage" => HandleSetVoyage(payload),
                             "instantReprint" => HandleInstantReprint(payload),
                             "clearHistory" => HandleClearHistory(payload),
+                            "clearCanvasHistory" => HandleClearCanvasHistory(payload),
                             _ => throw new InvalidOperationException($"Unknown native action: {action}")
                         };
 
@@ -1680,15 +1760,19 @@ namespace LabTools
         private async Task<object> HandleInitAsync()
         {
             _config = AppConfig.Load();
+            ApplyNativeWindowThemeChrome(_config.IsDarkModePreference);
             string historyPath = LabEngine.GetUnifiedHistoryFilePath(_config);
+            string canvasHistoryPath = LabEngine.GetUnifiedCanvasHistoryFilePath(_config);
+            string printshopDir = _config.PrintshopFolder;
 
             // Spread independent startup SMB/local reads across cores in parallel for smoother launch
             Task<List<HistoryRecord>> historyTask = Task.Run(() => LabEngine.ReadHistoryRecordsFromFile(historyPath));
+            Task<List<CanvasHistoryRecord>> canvasHistoryTask = Task.Run(() => LabEngine.ReadCanvasHistoryRecordsFromFile(canvasHistoryPath, printshopDir));
             Task<int> nextCanvasTask = Task.Run(ComputeNextCanvasNumber);
             Task<List<object>> hubOrdersTask = Task.Run(ScanHubCanvasOrders);
             Task<string> latestOrderTask = Task.Run(DetectLatestDownloadFolder);
 
-            await Task.WhenAll(historyTask, nextCanvasTask, hubOrdersTask, latestOrderTask).ConfigureAwait(false);
+            await Task.WhenAll(historyTask, canvasHistoryTask, nextCanvasTask, hubOrdersTask, latestOrderTask).ConfigureAwait(false);
 
             return new
             {
@@ -1696,7 +1780,8 @@ namespace LabTools
                 nextCanvasNumber = nextCanvasTask.Result,
                 hubCanvasOrders = hubOrdersTask.Result,
                 lastOrderText = latestOrderTask.Result,
-                history = historyTask.Result
+                history = historyTask.Result,
+                canvasHistory = canvasHistoryTask.Result
             };
         }
 
@@ -1708,6 +1793,7 @@ namespace LabTools
         private object HandleSaveConfig(JsonObject payload)
         {
             bool syncAllPcs = payload["syncAllPcs"]?.GetValue<bool>() ?? false;
+            bool prevDarkMode = _config.IsDarkModePreference;
             string prevMaster = NormalizeFolderForCompare(_config.MasterSyncFolder);
             string prevDownloads = NormalizeFolderForCompare(_config.DownloadsFolder);
             string prevPrintshop = NormalizeFolderForCompare(_config.PrintshopFolder);
@@ -1719,6 +1805,10 @@ namespace LabTools
             if (payload["config"] is JsonObject cfgNode)
             {
                 ApplyUiConfigToNative(cfgNode);
+            }
+            if (_config.IsDarkModePreference != prevDarkMode)
+            {
+                ApplyNativeWindowThemeChrome(_config.IsDarkModePreference);
             }
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             _config.Save(syncAllFoldersAcrossPcs: syncAllPcs);
@@ -3073,6 +3163,8 @@ namespace LabTools
             if (finalPaths.Count == 0)
                 throw new InvalidOperationException("No valid photo files were provided for printing.");
 
+            VerifyFilesExistBeforePrint(finalPaths, finalNames);
+
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             int orderIdNum = _config.AllocateNextOrderId(ScanMaxOrderIdFromHistory);
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
@@ -3094,7 +3186,7 @@ namespace LabTools
             );
 
             string ticketFilePath = Path.Combine(machineFolder, orderId + ".txt");
-            Program.SafeWriteAllText(ticketFilePath, ticketPayload);
+            Program.WritePrinterTicketAtomic(ticketFilePath, ticketPayload);
 
             string auditSize = isCustomTemplate ? printSize : (isFlattenedBorder ? ticketPrintSize : printSize);
             if (appendAuto4W) auditSize += " + Auto 4W";
@@ -3138,6 +3230,7 @@ namespace LabTools
             string cabin = LabEngine.SanitizePathToken(payload["cabin"]?.GetValue<string>());
             string sellerCode = LabEngine.SanitizePathToken(payload["sellerCode"]?.GetValue<string>(), "FREE");
             string selectedMachine = payload["selectedMachine"]?.GetValue<string>() ?? _config.SelectedMachine;
+            bool appendAuto4W = payload["appendAuto4W"]?.GetValue<bool>() ?? false;
 
             string machineFolder = LabEngine.GetMachineFolder(_config, selectedMachine);
             if (string.IsNullOrWhiteSpace(machineFolder) || !Directory.Exists(machineFolder))
@@ -3165,6 +3258,11 @@ namespace LabTools
                 }
             }
 
+            if (paths.Count == 0)
+                throw new InvalidOperationException("No valid photo files were provided for 8x10 canvas copy printing.");
+
+            VerifyFilesExistBeforePrint(paths, names);
+
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             int orderIdNum = _config.AllocateNextOrderId(ScanMaxOrderIdFromHistory);
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
@@ -3177,11 +3275,14 @@ namespace LabTools
                 printSize: "8x10",
                 qty: 1,
                 filePaths: paths,
-                appendAuto4W: false,
+                appendAuto4W: appendAuto4W,
                 isFlattenedBorder: true
             );
 
-            Program.SafeWriteAllText(Path.Combine(machineFolder, orderId + ".txt"), ticketPayload);
+            Program.WritePrinterTicketAtomic(Path.Combine(machineFolder, orderId + ".txt"), ticketPayload);
+
+            string auditSize = appendAuto4W ? "8x10 + Auto 4W" : "8x10";
+            string sizeLabel = appendAuto4W ? "8x10 + 4W" : "8x10";
 
             var history = AppendHistoryRecord(new HistoryRecord
             {
@@ -3189,7 +3290,7 @@ namespace LabTools
                 OrderId = orderId,
                 Cabin = cabin,
                 Machine = selectedMachine,
-                PrintSize = "8x10",
+                PrintSize = auditSize,
                 Quantity = paths.Count.ToString(CultureInfo.InvariantCulture),
                 Category = sellerCode,
                 FilesRaw = string.Join(" | ", names)
@@ -3200,8 +3301,8 @@ namespace LabTools
                 orderId,
                 ticketPayload,
                 ticketFileName = orderId + ".txt",
-                message = $"Dispatched {paths.Count} 8x10 canvas copy print(s) as Order #{orderId} to {selectedMachine}.",
-                statusMessage = $"Dispatched 8x10 canvas copies (Order #{orderId}) to {selectedMachine}.",
+                message = $"Dispatched {paths.Count} {sizeLabel} canvas copy print(s) as Order #{orderId} to {selectedMachine}.",
+                statusMessage = $"Dispatched {sizeLabel} canvas copies (Order #{orderId}) to {selectedMachine}.",
                 history,
                 lastOrderId = _config.LastOrderId
             };
@@ -3390,6 +3491,8 @@ namespace LabTools
             var itemsArr = payload["items"] as JsonArray ?? new JsonArray();
             int nextNum = ComputeNextCanvasNumber();
             var generatedNumbers = new List<string>();
+            var newHistoryEntries = new List<CanvasHistoryRecord>();
+            string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
             foreach (var node in itemsArr)
             {
@@ -3398,6 +3501,7 @@ namespace LabTools
                 if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath)) continue;
 
                 string numStr = nextNum.ToString("D3", CultureInfo.InvariantCulture);
+                string photoFileName = LabEngine.SafeGetFileName(srcPath);
                 string photoBase = LabEngine.SanitizePathToken(Path.GetFileNameWithoutExtension(srcPath), "PHOTO");
                 string ext = Path.GetExtension(srcPath);
                 if (string.IsNullOrEmpty(ext)) ext = ".jpg";
@@ -3405,17 +3509,32 @@ namespace LabTools
                 string newName = $"{numStr}_{cabin}_{size}_{photoBase}_{seller}{ext}";
                 LabEngine.CopyFileSharedBuffered(srcPath, Path.Combine(_config.PrintshopFolder, newName));
                 generatedNumbers.Add(numStr);
+                newHistoryEntries.Add(new CanvasHistoryRecord
+                {
+                    Timestamp = timestamp,
+                    CanvasNumber = numStr,
+                    Cabin = cabin,
+                    Size = size,
+                    Seller = seller,
+                    PhotoName = photoFileName,
+                    PostedFileName = newName,
+                    SourceType = "Manual",
+                    SourcePath = srcPath,
+                    ExistsInPrintshop = true
+                });
                 nextNum++;
             }
 
             if (generatedNumbers.Count == 0)
                 throw new FileNotFoundException("No valid photo files found on disk to post to Printshop.");
 
+            var canvasHistory = AppendCanvasHistoryRecords(newHistoryEntries);
             int refreshedNext = ComputeNextCanvasNumber();
             return new
             {
                 canvasNumbers = generatedNumbers,
                 nextCanvasNumber = refreshedNext,
+                canvasHistory,
                 statusMessage = $"Posted {generatedNumbers.Count} canvas order(s) ({string.Join(", ", generatedNumbers)}) to Printshop ({_config.PrintshopFolder})."
             };
         }
@@ -3448,11 +3567,29 @@ namespace LabTools
             if (File.Exists(donePath)) File.Delete(donePath);
             File.Move(srcPath, donePath);
 
+            var canvasHistory = AppendCanvasHistoryRecords(new[]
+            {
+                new CanvasHistoryRecord
+                {
+                    Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                    CanvasNumber = numPrefix,
+                    Cabin = cabin,
+                    Size = size,
+                    Seller = seller,
+                    PhotoName = fileName,
+                    PostedFileName = newName,
+                    SourceType = "HubApp",
+                    SourcePath = donePath,
+                    ExistsInPrintshop = true
+                }
+            });
+
             return new
             {
                 canvasNumbers = new[] { numPrefix },
                 nextCanvasNumber = ComputeNextCanvasNumber(),
                 hubCanvasOrders = ScanHubCanvasOrders(),
+                canvasHistory,
                 doneFilePath = donePath,
                 statusMessage = $"Posted Canvas No. {numPrefix} ({newName}) and moved original to Done."
             };
@@ -3463,6 +3600,167 @@ namespace LabTools
             string? voyage = payload["voyage"]?.GetValue<string>();
             string path = LabEngine.GetUnifiedHistoryFilePath(_config, voyage);
             return LabEngine.ReadHistoryRecordsFromFile(path);
+        }
+
+        private object HandleGetCanvasHistory(JsonObject payload)
+        {
+            string? voyage = payload["voyage"]?.GetValue<string>();
+            string path = LabEngine.GetUnifiedCanvasHistoryFilePath(_config, voyage);
+            return LabEngine.ReadCanvasHistoryRecordsFromFile(path, _config.PrintshopFolder);
+        }
+
+        private string? ResolveCanvasSourcePhotoPath(string sourcePath, string photoName, string cabin)
+        {
+            if (!string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath))
+                return sourcePath;
+
+            string safePhoto = LabEngine.SafeGetFileName(photoName);
+            if (!string.IsNullOrWhiteSpace(safePhoto) && !string.IsNullOrWhiteSpace(_config.HubAppCanvasFolder))
+            {
+                string doneCandidate = Path.Combine(_config.HubAppCanvasFolder, "Done", safePhoto);
+                if (File.Exists(doneCandidate)) return doneCandidate;
+                string hubCandidate = Path.Combine(_config.HubAppCanvasFolder, safePhoto);
+                if (File.Exists(hubCandidate)) return hubCandidate;
+            }
+
+            if (!string.IsNullOrWhiteSpace(safePhoto))
+            {
+                string resolved = ResolvePhotoPath(safePhoto, cabin);
+                if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+                    return resolved;
+            }
+
+            return null;
+        }
+
+        private object HandleResolveCanvasPhoto(JsonObject payload)
+        {
+            string sourcePath = payload["sourcePath"]?.GetValue<string>() ?? "";
+            string photoName = payload["photoName"]?.GetValue<string>() ?? "";
+            string postedFileName = payload["postedFileName"]?.GetValue<string>() ?? "";
+            string cabin = LabEngine.SanitizePathToken(payload["cabin"]?.GetValue<string>());
+
+            string? resolved = ResolveCanvasSourcePhotoPath(sourcePath, photoName, cabin);
+            if (string.IsNullOrWhiteSpace(resolved) && !string.IsNullOrWhiteSpace(postedFileName) && !string.IsNullOrWhiteSpace(_config.PrintshopFolder))
+            {
+                string psCandidate = Path.Combine(_config.PrintshopFolder, postedFileName);
+                if (File.Exists(psCandidate)) resolved = psCandidate;
+            }
+
+            if (string.IsNullOrWhiteSpace(resolved) || !File.Exists(resolved))
+            {
+                throw new FileNotFoundException($"Could not locate photo '{(string.IsNullOrWhiteSpace(photoName) ? sourcePath : photoName)}' on disk.");
+            }
+
+            string finalName = LabEngine.SafeGetFileName(resolved);
+            return new
+            {
+                FileName = finalName,
+                FullPath = resolved,
+                PreviewUrl = ToPhotoUrl(resolved),
+                ThumbUrl = ToThumbPhotoUrl(resolved)
+            };
+        }
+
+        private object HandleRepostCanvas(JsonObject payload)
+        {
+            var recObj = payload["record"] as JsonObject
+                ?? throw new InvalidOperationException("Missing canvas history record.");
+            bool useOriginalNumber = payload["useOriginalNumber"]?.GetValue<bool>() ?? true;
+
+            string origCanvasNum = (recObj["CanvasNumber"]?.GetValue<string>() ?? "").Trim();
+            string cabin = LabEngine.SanitizePathToken(recObj["Cabin"]?.GetValue<string>());
+            string size = LabEngine.SanitizePathToken(recObj["Size"]?.GetValue<string>(), "16x20");
+            string seller = LabEngine.SanitizePathToken(recObj["Seller"]?.GetValue<string>(), "FREE");
+            string photoName = (recObj["PhotoName"]?.GetValue<string>() ?? "").Trim();
+            string origPostedName = (recObj["PostedFileName"]?.GetValue<string>() ?? "").Trim();
+            string origSourceType = (recObj["SourceType"]?.GetValue<string>() ?? "Manual").Trim();
+            string sourcePath = (recObj["SourcePath"]?.GetValue<string>() ?? "").Trim();
+
+            if (string.IsNullOrWhiteSpace(_config.PrintshopFolder))
+                throw new InvalidOperationException("Printshop folder is not configured.");
+            Directory.CreateDirectory(_config.PrintshopFolder);
+            EnsurePrintshopAndHubWatchersAttached();
+
+            string? resolvedSrc = ResolveCanvasSourcePhotoPath(sourcePath, photoName, cabin);
+            if (string.IsNullOrWhiteSpace(resolvedSrc) || !File.Exists(resolvedSrc))
+            {
+                throw new FileNotFoundException(
+                    $"Original photo file could not be found to re-post Canvas #{origCanvasNum}.\n\n" +
+                    $"Expected photo: {(string.IsNullOrWhiteSpace(photoName) ? "(unknown)" : photoName)}\n" +
+                    $"Original path: {(string.IsNullOrWhiteSpace(sourcePath) ? "(not recorded)" : sourcePath)}"
+                );
+            }
+
+            string targetNum;
+            string targetFileName;
+            string ext = Path.GetExtension(resolvedSrc);
+            if (string.IsNullOrEmpty(ext)) ext = ".jpg";
+            string photoBase = LabEngine.SanitizePathToken(
+                !string.IsNullOrWhiteSpace(photoName) ? Path.GetFileNameWithoutExtension(photoName) : Path.GetFileNameWithoutExtension(resolvedSrc),
+                "PHOTO"
+            );
+
+            if (useOriginalNumber && !string.IsNullOrWhiteSpace(origCanvasNum))
+            {
+                targetNum = int.TryParse(origCanvasNum, out int parsedOrig)
+                    ? parsedOrig.ToString("D3", CultureInfo.InvariantCulture)
+                    : origCanvasNum;
+                targetFileName = !string.IsNullOrWhiteSpace(origPostedName)
+                    ? LabEngine.SafeGetFileName(origPostedName)
+                    : $"{targetNum}_{cabin}_{size}_{photoBase}_{seller}{ext}";
+            }
+            else
+            {
+                int nextNum = ComputeNextCanvasNumber();
+                targetNum = nextNum.ToString("D3", CultureInfo.InvariantCulture);
+                targetFileName = $"{targetNum}_{cabin}_{size}_{photoBase}_{seller}{ext}";
+            }
+
+            string destPath = Path.Combine(_config.PrintshopFolder, targetFileName);
+            LabEngine.CopyFileSharedBuffered(resolvedSrc, destPath);
+
+            List<CanvasHistoryRecord> canvasHistory;
+            if (!useOriginalNumber)
+            {
+                string repostTag = origSourceType.IndexOf("Re-Post", StringComparison.OrdinalIgnoreCase) >= 0
+                    ? origSourceType
+                    : $"{origSourceType} (Re-Post)";
+                canvasHistory = AppendCanvasHistoryRecords(new[]
+                {
+                    new CanvasHistoryRecord
+                    {
+                        Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                        CanvasNumber = targetNum,
+                        Cabin = cabin,
+                        Size = size,
+                        Seller = seller,
+                        PhotoName = string.IsNullOrWhiteSpace(photoName) ? LabEngine.SafeGetFileName(resolvedSrc) : photoName,
+                        PostedFileName = targetFileName,
+                        SourceType = repostTag,
+                        SourcePath = resolvedSrc,
+                        ExistsInPrintshop = true
+                    }
+                });
+            }
+            else
+            {
+                canvasHistory = LabEngine.ReadCanvasHistoryRecordsFromFile(
+                    LabEngine.GetUnifiedCanvasHistoryFilePath(_config),
+                    _config.PrintshopFolder
+                );
+            }
+
+            int refreshedNext = ComputeNextCanvasNumber();
+            return new
+            {
+                canvasNumber = targetNum,
+                postedFileName = targetFileName,
+                nextCanvasNumber = refreshedNext,
+                canvasHistory,
+                message = $"Re-posted Canvas #{targetNum} ({targetFileName}) to Printshop.",
+                statusMessage = $"Re-posted Canvas #{targetNum} ({targetFileName}) to Printshop."
+            };
         }
 
         private object HandleSetVoyage(JsonObject payload)
@@ -3477,7 +3775,8 @@ namespace LabTools
             EnsureIncomingOrdersLoaded(refreshSharedIfChanged: true, voyage);
             TriggerBackgroundOrderIndexWarmup();
             var history = LabEngine.ReadHistoryRecordsFromFile(LabEngine.GetUnifiedHistoryFilePath(_config, voyage));
-            return new { config = SerializeConfigForUi(_config), history };
+            var canvasHistory = LabEngine.ReadCanvasHistoryRecordsFromFile(LabEngine.GetUnifiedCanvasHistoryFilePath(_config, voyage), _config.PrintshopFolder);
+            return new { config = SerializeConfigForUi(_config), history, canvasHistory };
         }
 
         private object HandleInstantReprint(JsonObject payload)
@@ -3509,6 +3808,7 @@ namespace LabTools
             int perPhotoQty = Math.Max(1, totalQty / Math.Max(1, fileNames.Count));
 
             var paths = fileNames.Select(fn => ResolvePhotoPath(fn, cabin)).ToList();
+            VerifyFilesExistBeforePrint(paths, fileNames);
 
             _lastSelfConfigWriteUtc = DateTime.UtcNow;
             int orderIdNum = _config.AllocateNextOrderId(ScanMaxOrderIdFromHistory);
@@ -3526,7 +3826,7 @@ namespace LabTools
                 isFlattenedBorder: false
             );
 
-            Program.SafeWriteAllText(Path.Combine(machineFolder, newOrderId + ".txt"), ticketPayload);
+            Program.WritePrinterTicketAtomic(Path.Combine(machineFolder, newOrderId + ".txt"), ticketPayload);
 
             var history = AppendHistoryRecord(new HistoryRecord
             {
@@ -3557,6 +3857,52 @@ namespace LabTools
             string voyage = payload["voyage"]?.GetValue<string>() ?? _config.CurrentVoyage;
             LabEngine.WriteUnifiedBorderedHistoryFile(_config, voyage, new List<HistoryRecord>());
             return new { cleared = true };
+        }
+
+        private object HandleClearCanvasHistory(JsonObject payload)
+        {
+            string voyage = payload["voyage"]?.GetValue<string>() ?? _config.CurrentVoyage;
+            LabEngine.WriteUnifiedCanvasHistoryFile(_config, voyage, new List<CanvasHistoryRecord>());
+            return new { cleared = true };
+        }
+
+        private static void VerifyFilesExistBeforePrint(List<string> paths, List<string> names)
+        {
+            var missing = new List<string>();
+            for (int i = 0; i < paths.Count; i++)
+            {
+                string fp = paths[i];
+                if (string.IsNullOrWhiteSpace(fp) || !File.Exists(fp))
+                {
+                    string display = i < names.Count && !string.IsNullOrWhiteSpace(names[i])
+                        ? $"{names[i]} ({fp})"
+                        : fp;
+                    missing.Add(display);
+                }
+            }
+
+            if (missing.Count > 0)
+            {
+                string previewList = string.Join("\n• ", missing.Take(6));
+                string extra = missing.Count > 6 ? $"\n...and {missing.Count - 6} more missing file(s)." : "";
+                throw new FileNotFoundException(
+                    $"Print cancelled — {missing.Count} photo file(s) could not be found on disk (prevented printer .err):\n\n• {previewList}{extra}"
+                );
+            }
+        }
+
+        private List<CanvasHistoryRecord> AppendCanvasHistoryRecords(IEnumerable<CanvasHistoryRecord> newRecords)
+        {
+            string voyage = _config.CurrentVoyage;
+            string path = LabEngine.GetUnifiedCanvasHistoryFilePath(_config, voyage);
+            var list = LabEngine.ReadCanvasHistoryRecordsFromFile(path, _config.PrintshopFolder);
+            list.AddRange(newRecords);
+            try
+            {
+                LabEngine.WriteUnifiedCanvasHistoryFile(_config, voyage, list);
+            }
+            catch { }
+            return LabEngine.ReadCanvasHistoryRecordsFromFile(path, _config.PrintshopFolder);
         }
 
         // ========================================================================
@@ -3907,6 +4253,7 @@ namespace LabTools
                                 }
 
                                 var hist = LabEngine.ReadHistoryRecordsFromFile(LabEngine.GetUnifiedHistoryFilePath(_config));
+                                var canvasHist = LabEngine.ReadCanvasHistoryRecordsFromFile(LabEngine.GetUnifiedCanvasHistoryFilePath(_config), _config.PrintshopFolder);
                                 int nextCanvas = ComputeNextCanvasNumber();
                                 List<object>? hubOrders = hubCanvasChanged ? ScanHubCanvasOrders() : null;
                                 string? latestOrder = downloadsChanged ? DetectLatestDownloadFolder() : null;
@@ -3915,6 +4262,7 @@ namespace LabTools
                                 {
                                     config = SerializeConfigForUi(_config),
                                     history = hist,
+                                    canvasHistory = canvasHist,
                                     nextCanvasNumber = nextCanvas,
                                     hubCanvasOrders = hubOrders,
                                     lastOrderText = latestOrder

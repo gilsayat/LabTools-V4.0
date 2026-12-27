@@ -18,6 +18,7 @@ import {
   AppConfig,
   BorderLayoutMode,
   CabinOrderInfo,
+  CanvasHistoryRecord,
   CustomBorderSlot,
   FileItem,
   HistoryRecord,
@@ -83,6 +84,7 @@ import {
 import labtoolsGsLogo from './assets/labtools-gs-logo.png';
 
 const HISTORY_STORAGE_KEY = 'labtools_v392_history_by_voyage';
+const CANVAS_HISTORY_STORAGE_KEY = 'labtools_v44_canvas_history_by_voyage';
 const HUB_CANVAS_STORAGE_KEY = 'labtools_v392_hub_canvas';
 const NEXT_CANVAS_STORAGE_KEY = 'labtools_v392_next_canvas_num';
 
@@ -482,6 +484,7 @@ interface NativeInitResponse {
   hubCanvasOrders: HubCanvasItem[];
   lastOrderText: string;
   history: HistoryRecord[];
+  canvasHistory?: CanvasHistoryRecord[];
 }
 
 interface NativeSaveConfigResponse {
@@ -522,8 +525,25 @@ interface NativeCanvasResponse {
   canvasNumbers: string[];
   nextCanvasNumber: number;
   hubCanvasOrders?: HubCanvasItem[];
+  canvasHistory?: CanvasHistoryRecord[];
   doneFilePath?: string;
   statusMessage: string;
+}
+
+interface NativeRepostCanvasResponse {
+  canvasNumber: string;
+  postedFileName: string;
+  nextCanvasNumber: number;
+  canvasHistory?: CanvasHistoryRecord[];
+  message: string;
+  statusMessage: string;
+}
+
+interface NativeResolvedCanvasPhotoResponse {
+  FileName: string;
+  FullPath: string;
+  PreviewUrl?: string;
+  ThumbUrl?: string;
 }
 
 interface NativeResolveBorderResponse {
@@ -582,6 +602,20 @@ export default function App() {
     return { [config.CurrentVoyage]: getSeededHistoryRecords() };
   });
 
+  // Posted Canvas History per Voyage — desktop mode hydrates live from <Voyage> Canvas History.xls
+  const [canvasHistoryByVoyage, setCanvasHistoryByVoyage] = useState<
+    Record<string, CanvasHistoryRecord[]>
+  >(() => {
+    if (isWebView2Host()) return {};
+    try {
+      const raw = localStorage.getItem(CANVAS_HISTORY_STORAGE_KEY);
+      if (raw) return JSON.parse(raw) as Record<string, CanvasHistoryRecord[]>;
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
   // HubApp Canvas Orders — desktop mode reflects live folder contents (never stale localStorage)
   const [hubCanvasOrders, setHubCanvasOrders] = useState<HubCanvasItem[]>(() => {
     if (isWebView2Host()) return [];
@@ -623,6 +657,7 @@ export default function App() {
     percent: 0,
   });
   const [isDragOver, setIsDragOver] = useState(false);
+  const headerLogoRef = useRef<HTMLImageElement | null>(null);
 
   // Print Dispatch state
   const [machineStatus, setMachineStatus] = useState<'checking' | 'online' | 'offline'>('online');
@@ -713,6 +748,23 @@ export default function App() {
     document.title = `${APP_TITLE} — ${config.CurrentVoyage}`;
   }, [config.CurrentVoyage]);
 
+  // Keep root document backdrop synced to active theme so desktop window edges never flash or show off-color seams
+  useEffect(() => {
+    document.documentElement.style.backgroundColor = palette.darkBackground;
+    document.body.style.backgroundColor = palette.darkBackground;
+  }, [palette.darkBackground]);
+
+  // Ensure drag-over blue border highlight always clears if drag exits window or window loses focus
+  useEffect(() => {
+    const clearDrag = () => setIsDragOver(false);
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('blur', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('blur', clearDrag);
+    };
+  }, []);
+
   // Hydrate real Windows lab state & subscribe to FileSystemWatcher push events in WebView2 desktop host
   useEffect(() => {
     if (!isNativeDesktop) return;
@@ -750,6 +802,12 @@ export default function App() {
             ...prev,
             [data.config.CurrentVoyage]: data.history ?? [],
           }));
+          if (Array.isArray(data.canvasHistory)) {
+            setCanvasHistoryByVoyage((prev) => ({
+              ...prev,
+              [data.config.CurrentVoyage]: data.canvasHistory ?? [],
+            }));
+          }
         }
         if (typeof data.nextCanvasNumber === 'number' && data.nextCanvasNumber > 0) {
           setNextCanvasNumber(data.nextCanvasNumber);
@@ -780,6 +838,12 @@ export default function App() {
           setHistoryByVoyage((prev) => ({
             ...prev,
             [incoming.CurrentVoyage]: obj.history as HistoryRecord[],
+          }));
+        }
+        if (Array.isArray(obj.canvasHistory)) {
+          setCanvasHistoryByVoyage((prev) => ({
+            ...prev,
+            [incoming.CurrentVoyage]: obj.canvasHistory as CanvasHistoryRecord[],
           }));
         }
         if (typeof obj.nextCanvasNumber === 'number' && obj.nextCanvasNumber > 0) {
@@ -963,6 +1027,18 @@ export default function App() {
   useEffect(() => {
     if (isNativeDesktop) return;
     try {
+      localStorage.setItem(
+        CANVAS_HISTORY_STORAGE_KEY,
+        JSON.stringify(canvasHistoryByVoyage)
+      );
+    } catch {
+      // ignore
+    }
+  }, [canvasHistoryByVoyage, isNativeDesktop]);
+
+  useEffect(() => {
+    if (isNativeDesktop) return;
+    try {
       localStorage.setItem(HUB_CANVAS_STORAGE_KEY, JSON.stringify(hubCanvasOrders));
     } catch {
       // ignore
@@ -1047,6 +1123,7 @@ export default function App() {
   }, [config.MediaSizes, config.CustomTemplates]);
 
   const currentVoyageRecords = historyByVoyage[config.CurrentVoyage] ?? [];
+  const currentVoyageCanvasRecords = canvasHistoryByVoyage[config.CurrentVoyage] ?? [];
 
   const checkedFiles = useMemo(() => files.filter((f) => f.Checked), [files]);
 
@@ -1069,11 +1146,24 @@ export default function App() {
   );
 
   const showConfirm = useCallback(
-    (title: string, message: string, onConfirm: () => void, onCancel?: () => void) => {
+    (
+      title: string,
+      message: string,
+      onConfirm: (checked?: boolean) => void,
+      onCancel?: () => void,
+      options?: {
+        confirmLabel?: string;
+        cancelLabel?: string;
+        checkboxOption?: ModalPromptConfig['checkboxOption'];
+      }
+    ) => {
       setPrompt({
         title,
         message,
         variant: 'confirm',
+        confirmLabel: options?.confirmLabel,
+        cancelLabel: options?.cancelLabel,
+        checkboxOption: options?.checkboxOption,
         onConfirm,
         onCancel,
       });
@@ -2164,9 +2254,10 @@ export default function App() {
       });
     };
 
-    // Duplicate Print Guard: warn operator if same Cabin + Print Size + Photo(s) already printed this voyage
+    // Duplicate Print Guard: warn operator only when the exact same photo count and exact same filenames
+    // (for the same Cabin + Print Size) already exist in the current voyage's Print History
     const selectedFileNames = new Set(
-      checkedFiles.map((f) => f.FileName.toLowerCase())
+      checkedFiles.map((f) => f.FileName.trim().toLowerCase()).filter(Boolean)
     );
     const duplicateMatch = [...currentVoyageRecords]
       .reverse()
@@ -2174,22 +2265,30 @@ export default function App() {
         if (rec.Cabin.toLowerCase() !== cleanCabin.toLowerCase()) return false;
         const recBaseSize = rec.PrintSize.replace(' + Auto 4W', '').trim().toLowerCase();
         if (recBaseSize !== activeSize.toLowerCase()) return false;
-        const recFiles = rec.FilesRaw.split(' | ')
-          .map((s) => s.trim().toLowerCase())
-          .filter(Boolean);
-        return recFiles.some((fn) => selectedFileNames.has(fn));
+        const recFileSet = new Set(
+          rec.FilesRaw.split(' | ')
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean)
+        );
+        if (recFileSet.size === 0 || recFileSet.size !== selectedFileNames.size) {
+          return false;
+        }
+        for (const fn of selectedFileNames) {
+          if (!recFileSet.has(fn)) return false;
+        }
+        return true;
       });
 
     if (duplicateMatch) {
-      const overlappingNames = duplicateMatch.FilesRaw.split(' | ')
+      const matchedNames = duplicateMatch.FilesRaw.split(' | ')
         .map((s) => s.trim())
-        .filter((fn) => selectedFileNames.has(fn.toLowerCase()));
+        .filter(Boolean);
       showConfirm(
         'Duplicate Print Warning',
-        `A matching order was already printed in voyage ${config.CurrentVoyage}:\n\n` +
+        `An identical order was already printed in voyage ${config.CurrentVoyage}:\n\n` +
           `Prior Order: #${duplicateMatch.OrderId} (${duplicateMatch.Timestamp})\n` +
           `Cabin: ${duplicateMatch.Cabin} • Size: ${duplicateMatch.PrintSize} • ${duplicateMatch.Machine}\n` +
-          `Photo(s): ${overlappingNames.join(', ')}\n\n` +
+          `Photo(s) (${matchedNames.length}): ${matchedNames.join(', ')}\n\n` +
           `Do you still want to send this print job?`,
         () => {
           void proceedPrintDispatch();
@@ -2436,8 +2535,12 @@ export default function App() {
     items: Pick<FileItem, 'FileName' | 'FullPath'>[],
     cabin: string,
     sellerCode: string,
-    canvasNumbers: string[]
+    canvasNumbers: string[],
+    appendAuto4W: boolean = false
   ) => {
+    const sizeLabel = appendAuto4W ? '8x10 + 4W' : '8x10';
+    const historyPrintSize = appendAuto4W ? '8x10 + Auto 4W' : '8x10';
+
     if (isNativeDesktop) {
       invokeNative<NativePrintResponse>('printCanvas8x10', {
         items,
@@ -2445,6 +2548,7 @@ export default function App() {
         sellerCode,
         canvasNumbers,
         selectedMachine: config.SelectedMachine,
+        appendAuto4W,
       })
         .then((res) => {
           if (Array.isArray(res?.history)) {
@@ -2459,12 +2563,12 @@ export default function App() {
           }
           setStatusMessage(
             res?.statusMessage ||
-              `Dispatched 8x10 canvas copies (Order #${res?.orderId}) to ${config.SelectedMachine}.`
+              `Dispatched ${sizeLabel} canvas copies (Order #${res?.orderId}) to ${config.SelectedMachine}.`
           );
           showAlert(
-            '8x10 Canvas Copy Dispatched',
+            `${sizeLabel} Canvas Copy Dispatched`,
             res?.message ||
-              `Dispatched ${items.length} 8x10 canvas copy print(s) as Order #${res?.orderId} to ${config.SelectedMachine}.`,
+              `Dispatched ${items.length} ${sizeLabel} canvas copy print(s) as Order #${res?.orderId} to ${config.SelectedMachine}.`,
             'success'
           );
         })
@@ -2484,7 +2588,7 @@ export default function App() {
       printSize: '8x10',
       qty: 1,
       items,
-      appendAuto4W: false,
+      appendAuto4W,
       isFlattenedBorder: true,
     });
 
@@ -2493,7 +2597,7 @@ export default function App() {
       OrderId: orderId,
       Cabin: cabin,
       Machine: config.SelectedMachine,
-      PrintSize: '8x10',
+      PrintSize: historyPrintSize,
       Quantity: String(items.length),
       Category: sellerCode,
       FilesRaw: items.map((x) => x.FileName).join(' | '),
@@ -2501,11 +2605,11 @@ export default function App() {
     });
 
     setStatusMessage(
-      `Dispatched 8x10 canvas copies (Order #${orderId}) to ${config.SelectedMachine}.`
+      `Dispatched ${sizeLabel} canvas copies (Order #${orderId}) to ${config.SelectedMachine}.`
     );
     showAlert(
-      '8x10 Canvas Copy Dispatched',
-      `Dispatched ${items.length} 8x10 canvas copy print(s) as Order #${orderId} to ${config.SelectedMachine}.`,
+      `${sizeLabel} Canvas Copy Dispatched`,
+      `Dispatched ${items.length} ${sizeLabel} canvas copy print(s) as Order #${orderId} to ${config.SelectedMachine}.`,
       'success'
     );
   };
@@ -2549,6 +2653,12 @@ export default function App() {
           if (typeof res?.nextCanvasNumber === 'number') {
             setNextCanvasNumber(res.nextCanvasNumber);
           }
+          if (Array.isArray(res?.canvasHistory)) {
+            setCanvasHistoryByVoyage((prev) => ({
+              ...prev,
+              [config.CurrentVoyage]: res.canvasHistory!,
+            }));
+          }
           setStatusMessage(
             res?.statusMessage ||
               `Posted ${itemsSnapshot.length} canvas order(s) to Printshop.`
@@ -2558,8 +2668,22 @@ export default function App() {
             `Successfully generated ${itemsSnapshot.length} Canvas Order(s) (#${generatedNumbers.join(
               ', #'
             )} • Cabin ${cleanCabin} • ${cleanSize} • ${cleanSeller}) in Printshop Folder.\n\nDo you want to print the picture(s) posted as an 8x10 print as well?`,
-            () => {
-              dispatchCanvas8x10Copies(itemsSnapshot, cleanCabin, cleanSeller, generatedNumbers);
+            (include4W) => {
+              dispatchCanvas8x10Copies(
+                itemsSnapshot,
+                cleanCabin,
+                cleanSeller,
+                generatedNumbers,
+                Boolean(include4W)
+              );
+            },
+            undefined,
+            {
+              checkboxOption: {
+                label: 'Include 4W (4-Wallets) with 8x10 print',
+                description: 'Prints one 4-Wallets sheet alongside each 8x10 copy.',
+                defaultChecked: true,
+              },
             }
           );
         })
@@ -2573,14 +2697,36 @@ export default function App() {
     }
 
     const generatedNumbers: string[] = [];
+    const newCanvasRecords: CanvasHistoryRecord[] = [];
+    const postTimestamp = formatTimestamp();
     let currentNum = nextCanvasNumber;
-    for (const _item of checkedFiles) {
-      generatedNumbers.push(String(currentNum).padStart(3, '0'));
+    for (const item of itemsSnapshot) {
+      const numPrefix = String(currentNum).padStart(3, '0');
+      const photoBase = sanitizePathToken(item.FileName.replace(/\.[^.]+$/, ''), 'PHOTO');
+      const extMatch = item.FileName.match(/\.[^.]+$/);
+      const ext = extMatch ? extMatch[0] : '.jpg';
+      generatedNumbers.push(numPrefix);
+      newCanvasRecords.push({
+        Timestamp: postTimestamp,
+        CanvasNumber: numPrefix,
+        Cabin: cleanCabin,
+        Size: cleanSize,
+        Seller: cleanSeller,
+        PhotoName: item.FileName,
+        PostedFileName: `${numPrefix}_${cleanCabin}_${cleanSize}_${photoBase}_${cleanSeller}${ext}`,
+        SourceType: 'Manual',
+        SourcePath: item.FullPath,
+        ExistsInPrintshop: true,
+      });
       currentNum++;
     }
     setNextCanvasNumber(currentNum);
+    setCanvasHistoryByVoyage((prev) => ({
+      ...prev,
+      [config.CurrentVoyage]: [...(prev[config.CurrentVoyage] ?? []), ...newCanvasRecords],
+    }));
 
-    const postedCount = checkedFiles.length;
+    const postedCount = itemsSnapshot.length;
     setStatusMessage(
       `Posted ${postedCount} canvas order(s) (${generatedNumbers.join(', ')}) to Printshop (${config.PrintshopFolder}).`
     );
@@ -2590,8 +2736,22 @@ export default function App() {
       `Successfully generated ${postedCount} Canvas Order(s) (#${generatedNumbers.join(
         ', #'
       )} • Cabin ${cleanCabin} • ${cleanSize} • ${cleanSeller}) in Printshop Folder.\n\nDo you want to print the picture(s) posted as an 8x10 print as well?`,
-      () => {
-        dispatchCanvas8x10Copies(itemsSnapshot, cleanCabin, cleanSeller, generatedNumbers);
+      (include4W) => {
+        dispatchCanvas8x10Copies(
+          itemsSnapshot,
+          cleanCabin,
+          cleanSeller,
+          generatedNumbers,
+          Boolean(include4W)
+        );
+      },
+      undefined,
+      {
+        checkboxOption: {
+          label: 'Include 4W (4-Wallets) with 8x10 print',
+          description: 'Prints one 4-Wallets sheet alongside each 8x10 copy.',
+          defaultChecked: true,
+        },
       }
     );
   };
@@ -2644,6 +2804,12 @@ export default function App() {
               } else {
                 setHubCanvasOrders((prev) => prev.filter((x) => x.id !== item.id));
               }
+              if (Array.isArray(res?.canvasHistory)) {
+                setCanvasHistoryByVoyage((prev) => ({
+                  ...prev,
+                  [config.CurrentVoyage]: res.canvasHistory!,
+                }));
+              }
               setStatusMessage(
                 res?.statusMessage ||
                   `Posted Canvas No. ${postedNum} and moved original to Done.`
@@ -2653,13 +2819,22 @@ export default function App() {
               showConfirm(
                 'Canvas Order Created',
                 `Successfully posted Canvas No. ${postedNum} to Printshop and moved original to Done.\n\nDo you want to print the picture posted as an 8x10 print as well?`,
-                () => {
+                (include4W) => {
                   dispatchCanvas8x10Copies(
                     [{ FileName: item.FileName, FullPath: donePath }],
                     cleanCabin,
                     cleanSeller,
-                    [postedNum]
+                    [postedNum],
+                    Boolean(include4W)
                   );
+                },
+                undefined,
+                {
+                  checkboxOption: {
+                    label: 'Include 4W (4-Wallets) with 8x10 print',
+                    description: 'Prints one 4-Wallets sheet alongside the 8x10 copy.',
+                    defaultChecked: true,
+                  },
                 }
               );
             })
@@ -2677,6 +2852,24 @@ export default function App() {
 
         setHubCanvasOrders((prev) => prev.filter((x) => x.id !== item.id));
         setNextCanvasNumber((prev) => prev + 1);
+        setCanvasHistoryByVoyage((prev) => ({
+          ...prev,
+          [config.CurrentVoyage]: [
+            ...(prev[config.CurrentVoyage] ?? []),
+            {
+              Timestamp: formatTimestamp(),
+              CanvasNumber: numPrefix,
+              Cabin: cleanCabin,
+              Size: cleanSize,
+              Seller: cleanSeller,
+              PhotoName: item.FileName,
+              PostedFileName: newFileName,
+              SourceType: 'HubApp',
+              SourcePath: doneFilePath,
+              ExistsInPrintshop: true,
+            },
+          ],
+        }));
         setStatusMessage(
           `Posted Canvas No. ${numPrefix} (${newFileName}) and moved original to Done.`
         );
@@ -2684,13 +2877,22 @@ export default function App() {
         showConfirm(
           'Canvas Order Created',
           `Successfully posted Canvas No. ${numPrefix} to Printshop and moved original to Done.\n\nDo you want to print the picture posted as an 8x10 print as well?`,
-          () => {
+          (include4W) => {
             dispatchCanvas8x10Copies(
               [{ FileName: item.FileName, FullPath: doneFilePath }],
               cleanCabin,
               cleanSeller,
-              [numPrefix]
+              [numPrefix],
+              Boolean(include4W)
             );
+          },
+          undefined,
+          {
+            checkboxOption: {
+              label: 'Include 4W (4-Wallets) with 8x10 print',
+              description: 'Prints one 4-Wallets sheet alongside the 8x10 copy.',
+              defaultChecked: true,
+            },
           }
         );
       }
@@ -2703,7 +2905,11 @@ export default function App() {
   const handleSaveVoyage = (newVoyage: string) => {
     const clean = sanitizePathToken(newVoyage, 'PO101126').toUpperCase();
     if (isNativeDesktop) {
-      invokeNative<{ config: AppConfig; history: HistoryRecord[] }>('setVoyage', {
+      invokeNative<{
+        config: AppConfig;
+        history: HistoryRecord[];
+        canvasHistory?: CanvasHistoryRecord[];
+      }>('setVoyage', {
         voyage: clean,
       })
         .then((res) => {
@@ -2715,6 +2921,12 @@ export default function App() {
           }
           if (Array.isArray(res?.history)) {
             setHistoryByVoyage((prev) => ({ ...prev, [clean]: res.history }));
+          }
+          if (Array.isArray(res?.canvasHistory)) {
+            setCanvasHistoryByVoyage((prev) => ({
+              ...prev,
+              [clean]: res.canvasHistory ?? [],
+            }));
           }
           setStatusMessage(`Voyage set to ${clean}. Network synced successfully.`);
           showAlert(
@@ -2884,6 +3096,189 @@ export default function App() {
     setStatusMessage(`Cleared order history for voyage ${config.CurrentVoyage}.`);
   };
 
+  const handleLoadCanvasHistoryPhoto = (rec: CanvasHistoryRecord) => {
+    if (rec.Cabin) setCabinNumber(rec.Cabin);
+    if (rec.Size) setCanvasSize(rec.Size);
+    if (rec.Seller) setSeller(rec.Seller);
+
+    if (isNativeDesktop) {
+      invokeNative<NativeResolvedCanvasPhotoResponse>('resolveCanvasPhoto', {
+        sourcePath: rec.SourcePath,
+        photoName: rec.PhotoName,
+        postedFileName: rec.PostedFileName,
+        cabin: rec.Cabin,
+      })
+        .then((resolved) => {
+          const item: FileItem = {
+            id: `canvas_hist_${Date.now()}_${resolved.FileName}`,
+            FileName: resolved.FileName,
+            FullPath: resolved.FullPath,
+            Checked: true,
+            Cabin: rec.Cabin,
+            PreviewUrl: resolved.PreviewUrl || toNativePhotoUrl(resolved.FullPath, rec.Cabin),
+          };
+          setFiles([item]);
+          setSelectedFileId(item.id);
+          setPreviewUrl(item.PreviewUrl || null);
+          setPreviewLabel(item.FileName);
+          setStatusMessage(
+            `Loaded Canvas #${rec.CanvasNumber} photo (${item.FileName}) into queue.`
+          );
+        })
+        .catch((err: Error) => {
+          showAlert('Photo Not Found', err.message, 'warning');
+        });
+      return;
+    }
+
+    const queryStr = rec.PhotoName || getFileNameFromPath(rec.SourcePath);
+    if (!queryStr) {
+      showAlert('Photo Not Found', 'No photo name was recorded for this canvas order.', 'warning');
+      return;
+    }
+    setSearchText(queryStr);
+    runSearch(queryStr, { preserveCabin: rec.Cabin });
+  };
+
+  const handleViewCanvasHistoryPhoto = (rec: CanvasHistoryRecord) => {
+    if (isNativeDesktop) {
+      invokeNative<NativeResolvedCanvasPhotoResponse>('resolveCanvasPhoto', {
+        sourcePath: rec.SourcePath,
+        photoName: rec.PhotoName,
+        postedFileName: rec.PostedFileName,
+        cabin: rec.Cabin,
+      })
+        .then((resolved) => {
+          setViewerOrder({
+            OrderId: `Canvas #${rec.CanvasNumber}`,
+            Cabin: rec.Cabin,
+            PrintSize: rec.Size,
+            OrderType: `${rec.SourceType || 'Manual'} (${rec.Seller})`,
+            Qty: 1,
+            SourcePath: resolved.FullPath,
+            FilePaths: [resolved.FullPath],
+          });
+        })
+        .catch((err: Error) => {
+          showAlert('Photo Not Found', err.message, 'warning');
+        });
+      return;
+    }
+
+    const fallbackPath =
+      rec.SourcePath || `${config.PrintedFolder}\\${getFileNameFromPath(rec.PhotoName)}`;
+    setViewerOrder({
+      OrderId: `Canvas #${rec.CanvasNumber}`,
+      Cabin: rec.Cabin,
+      PrintSize: rec.Size,
+      OrderType: `${rec.SourceType || 'Manual'} (${rec.Seller})`,
+      Qty: 1,
+      SourcePath: fallbackPath,
+      FilePaths: [fallbackPath],
+    });
+  };
+
+  const handleRepostCanvasHistory = (
+    rec: CanvasHistoryRecord,
+    useOriginalNumber: boolean
+  ) => {
+    if (isNativeDesktop) {
+      if (canvasPostBusyRef.current) return;
+      canvasPostBusyRef.current = true;
+      setStatusMessage(
+        `Re-posting Canvas #${rec.CanvasNumber} (${rec.PhotoName}) to Printshop...`
+      );
+      invokeNative<NativeRepostCanvasResponse>('repostCanvas', {
+        record: rec,
+        useOriginalNumber,
+      })
+        .then((res) => {
+          if (typeof res?.nextCanvasNumber === 'number' && res.nextCanvasNumber > 0) {
+            setNextCanvasNumber(res.nextCanvasNumber);
+          }
+          if (Array.isArray(res?.canvasHistory)) {
+            setCanvasHistoryByVoyage((prev) => ({
+              ...prev,
+              [config.CurrentVoyage]: res.canvasHistory ?? [],
+            }));
+          }
+          setStatusMessage(
+            res?.statusMessage ||
+              `Re-posted Canvas #${res?.canvasNumber || rec.CanvasNumber} to Printshop.`
+          );
+          showAlert(
+            'Canvas Re-Posted',
+            res?.message ||
+              `Successfully re-posted Canvas #${res?.canvasNumber || rec.CanvasNumber} to Printshop.`,
+            'success'
+          );
+        })
+        .catch((err: Error) => {
+          showAlert('Canvas Re-Post Error', err.message, 'error');
+        })
+        .finally(() => {
+          canvasPostBusyRef.current = false;
+        });
+      return;
+    }
+
+    const targetNum = useOriginalNumber
+      ? rec.CanvasNumber
+      : String(nextCanvasNumber).padStart(3, '0');
+    const photoBase = sanitizePathToken(rec.PhotoName.replace(/\.[^.]+$/, ''), 'PHOTO');
+    const targetFileName = useOriginalNumber
+      ? rec.PostedFileName ||
+        `${targetNum}_${rec.Cabin}_${rec.Size}_${photoBase}_${rec.Seller}.jpg`
+      : `${targetNum}_${rec.Cabin}_${rec.Size}_${photoBase}_${rec.Seller}.jpg`;
+
+    if (!useOriginalNumber) {
+      setNextCanvasNumber((prev) => prev + 1);
+      setCanvasHistoryByVoyage((prev) => ({
+        ...prev,
+        [config.CurrentVoyage]: [
+          ...(prev[config.CurrentVoyage] ?? []),
+          {
+            ...rec,
+            Timestamp: formatTimestamp(),
+            CanvasNumber: targetNum,
+            PostedFileName: targetFileName,
+            SourceType: rec.SourceType.includes('Re-Post')
+              ? rec.SourceType
+              : `${rec.SourceType || 'Manual'} (Re-Post)`,
+            ExistsInPrintshop: true,
+          },
+        ],
+      }));
+    } else {
+      setCanvasHistoryByVoyage((prev) => ({
+        ...prev,
+        [config.CurrentVoyage]: (prev[config.CurrentVoyage] ?? []).map((item) =>
+          item.CanvasNumber === rec.CanvasNumber && item.Timestamp === rec.Timestamp
+            ? { ...item, ExistsInPrintshop: true }
+            : item
+        ),
+      }));
+    }
+
+    setStatusMessage(`Re-posted Canvas #${targetNum} (${targetFileName}) to Printshop.`);
+    showAlert(
+      'Canvas Re-Posted',
+      `Successfully re-posted Canvas #${targetNum} (${targetFileName}) to Printshop.`,
+      'success'
+    );
+  };
+
+  const handleClearCanvasHistory = () => {
+    if (isNativeDesktop) {
+      invokeNative('clearCanvasHistory', { voyage: config.CurrentVoyage }).catch(() => {});
+    }
+    setCanvasHistoryByVoyage((prev) => ({
+      ...prev,
+      [config.CurrentVoyage]: [],
+    }));
+    setStatusMessage(`Cleared posted canvas history for voyage ${config.CurrentVoyage}.`);
+  };
+
   // ========================================================================
   // OPERATOR KEYBOARD SHORTCUTS (Ctrl+F, Ctrl+P, Ctrl+H, F1, Esc) & ALT-TAB SEARCH RETURN
   // ========================================================================
@@ -3006,7 +3401,10 @@ export default function App() {
     setIsDragOver(true);
   };
   const onDragLeave = (e: React.DragEvent) => {
-    if (e.currentTarget === e.target) setIsDragOver(false);
+    const related = e.relatedTarget as Node | null;
+    if (!related || !e.currentTarget.contains(related)) {
+      setIsDragOver(false);
+    }
   };
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -3035,6 +3433,18 @@ export default function App() {
         .then((records) => {
           if (Array.isArray(records)) {
             setHistoryByVoyage((prev) => ({ ...prev, [config.CurrentVoyage]: records }));
+          }
+        })
+        .catch(() => {});
+      invokeNative<CanvasHistoryRecord[]>('getCanvasHistory', {
+        voyage: config.CurrentVoyage,
+      })
+        .then((canvasRecords) => {
+          if (Array.isArray(canvasRecords)) {
+            setCanvasHistoryByVoyage((prev) => ({
+              ...prev,
+              [config.CurrentVoyage]: canvasRecords,
+            }));
           }
         })
         .catch(() => {});
@@ -3093,7 +3503,12 @@ export default function App() {
           : '#DCE0E8',
       }}
     >
-      {showSplash && <SplashOverlay onDone={handleSplashDone} />}
+      {showSplash && (
+        <SplashOverlay
+          onDone={handleSplashDone}
+          getTargetRect={() => headerLogoRef.current?.getBoundingClientRect() ?? null}
+        />
+      )}
 
       {/* Main LabTools Workspace Shell */}
       <div
@@ -3127,6 +3542,7 @@ export default function App() {
         >
           <div className="flex items-center gap-2 z-10 pointer-events-none">
             <img
+              ref={headerLogoRef}
               src={labtoolsGsLogo}
               alt="LabTools"
               className="w-[20px] h-[20px] object-contain shrink-0"
@@ -4194,12 +4610,18 @@ export default function App() {
         palette={palette}
         currentVoyage={config.CurrentVoyage}
         records={currentVoyageRecords}
+        canvasRecords={currentVoyageCanvasRecords}
+        nextCanvasNumber={nextCanvasNumber}
         onClose={() => setHistoryOpen(false)}
         onSaveVoyage={handleSaveVoyage}
         onLoadPhotos={handleLoadHistoryPhotos}
         onViewOrderPhotos={handleViewHistoryOrderPhotos}
         onInstantReprint={handleInstantReprint}
         onClearHistory={handleClearVoyageHistory}
+        onLoadCanvasPhoto={handleLoadCanvasHistoryPhoto}
+        onViewCanvasPhoto={handleViewCanvasHistoryPhoto}
+        onRepostCanvas={handleRepostCanvasHistory}
+        onClearCanvasHistory={handleClearCanvasHistory}
         onAlert={showAlert}
         onConfirm={showConfirm}
       />

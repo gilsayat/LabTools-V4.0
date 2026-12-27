@@ -77,6 +77,19 @@ export interface HistoryRecord {
   TicketPayload?: string;
 }
 
+export interface CanvasHistoryRecord {
+  Timestamp: string;
+  CanvasNumber: string;
+  Cabin: string;
+  Size: string;
+  Seller: string;
+  PhotoName: string;
+  PostedFileName: string;
+  SourceType: string;
+  SourcePath: string;
+  ExistsInPrintshop?: boolean;
+}
+
 export interface FileItem {
   id: string;
   FileName: string;
@@ -147,6 +160,11 @@ export interface ModalPromptConfig {
   cancelLabel?: string;
   ticketPreview?: string;
   ticketFileName?: string;
-  onConfirm?: () => void;
+  checkboxOption?: {
+    label: string;
+    description?: string;
+    defaultChecked: boolean;
+  };
+  onConfirm?: (checked?: boolean) => void;
   onCancel?: () => void;
 }

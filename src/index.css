@@ -440,6 +440,24 @@
   animation: labTextGlideUp 420ms cubic-bezier(0.22, 1, 0.36, 1) 210ms both;
 }
 
+@keyframes labDockPulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.68);
+  }
+  28% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+.lab-dock-pulse {
+  animation: labDockPulse 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 /* Interactive Banana Easter Egg — alternating shakes & fiery peel blast */
 @keyframes bananaShakeLeft {
   0% {
@@ -813,7 +831,8 @@
   .lab-spark-burst,
   .lab-title-flare,
   .lab-text-glide,
-  .lab-text-glide-delay {
+  .lab-text-glide-delay,
+  .lab-dock-pulse {
     animation: none !important;
   }
   .banana-hint-whisper {

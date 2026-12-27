@@ -30,6 +30,8 @@ namespace LabTools
             }
         }
 
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
         public static void SafeWriteAllText(string path, string content)
         {
             const int maxAttempts = 15;
@@ -37,6 +39,63 @@ namespace LabTools
             {
                 try { File.WriteAllText(path, content, Encoding.UTF8); return; }
                 catch (IOException) when (attempt < maxAttempts) { Thread.Sleep(200); }
+            }
+        }
+
+        /// <summary>
+        /// Writes a printer hotfolder ticket atomically as UTF-8 without BOM:
+        /// writes & flushes to a temporary sibling file first, closes the handle completely,
+        /// then atomically renames to the final .txt path so the printer watcher never reads a
+        /// half-written file or trips over a UTF-8 BOM before [ORDER].
+        /// </summary>
+        public static void WritePrinterTicketAtomic(string ticketFilePath, string content)
+        {
+            string tempPath = ticketFilePath + "." + Environment.MachineName + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+            bool moved = false;
+            try
+            {
+                const int writeAttempts = 10;
+                for (int attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough))
+                        using (var sw = new StreamWriter(fs, Utf8NoBom))
+                        {
+                            sw.Write(content);
+                            sw.Flush();
+                            fs.Flush(true);
+                        }
+                        break;
+                    }
+                    catch (IOException) when (attempt < writeAttempts)
+                    {
+                        Thread.Sleep(150);
+                    }
+                }
+
+                const int moveAttempts = 10;
+                for (int attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(ticketFilePath)) File.Delete(ticketFilePath);
+                        File.Move(tempPath, ticketFilePath);
+                        moved = true;
+                        break;
+                    }
+                    catch (IOException) when (attempt < moveAttempts)
+                    {
+                        Thread.Sleep(150);
+                    }
+                }
+            }
+            finally
+            {
+                if (!moved)
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                }
             }
         }
 
@@ -82,7 +141,7 @@ namespace LabTools
     public static class MainForm
     {
         public const string Publisher = "Gil Sayat";
-        public const string AppTitle = "LabTools v4.3";
+        public const string AppTitle = "LabTools v4.4";
 
         public static readonly string[] DefaultMediaSizes = new string[]
         {
@@ -175,6 +234,20 @@ namespace LabTools
         public string Quantity { get; set; } = "1";
         public string Category { get; set; } = "Manual Order";
         public string FilesRaw { get; set; } = "";
+    }
+
+    public class CanvasHistoryRecord
+    {
+        public string Timestamp { get; set; } = "";
+        public string CanvasNumber { get; set; } = "";
+        public string Cabin { get; set; } = "";
+        public string Size { get; set; } = "16x20";
+        public string Seller { get; set; } = "FREE";
+        public string PhotoName { get; set; } = "";
+        public string PostedFileName { get; set; } = "";
+        public string SourceType { get; set; } = "Manual";
+        public string SourcePath { get; set; } = "";
+        public bool ExistsInPrintshop { get; set; } = true;
     }
 
     public static class LabEngine
@@ -519,6 +592,170 @@ namespace LabTools
                 }
             }
             catch { }
+        }
+
+        public static string GetUnifiedCanvasHistoryFilePath(AppConfig config, string? voyageOverride = null)
+        {
+            string ordersDir = !string.IsNullOrWhiteSpace(config.OrdersFolder) ? config.OrdersFolder : @"Z:\PixelsOrder\Processed";
+            string voyageName = string.IsNullOrWhiteSpace(voyageOverride) ? GetNetworkVoyage(config) : voyageOverride;
+            return Path.Combine(ordersDir, voyageName + " Canvas History.xls");
+        }
+
+        public static List<CanvasHistoryRecord> ReadCanvasHistoryRecordsFromFile(string filePath, string? printshopFolder = null)
+        {
+            var records = new List<CanvasHistoryRecord>();
+            if (!File.Exists(filePath)) return records;
+
+            HashSet<string>? existingPrintshopFiles = null;
+            bool printshopChecked = false;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(printshopFolder) && Directory.Exists(printshopFolder))
+                {
+                    existingPrintshopFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string f in Directory.EnumerateFiles(printshopFolder))
+                    {
+                        string fn = SafeGetFileName(f);
+                        if (!string.IsNullOrEmpty(fn)) existingPrintshopFiles.Add(fn);
+                    }
+                    printshopChecked = true;
+                }
+            }
+            catch { }
+
+            try
+            {
+                string content = Program.SafeReadAllText(filePath);
+                if (string.IsNullOrWhiteSpace(content)) return records;
+
+                if (content.IndexOf("<table", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    foreach (Match rowMatch in HtmlRowRegex.Matches(content))
+                    {
+                        string rowHtml = rowMatch.Groups[1].Value;
+                        if (rowHtml.IndexOf("<th", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+
+                        var cells = HtmlCellRegex.Matches(rowHtml)
+                            .Cast<Match>()
+                            .Select(m => StripHtmlTags(m.Groups[1].Value))
+                            .ToList();
+
+                        if (cells.Count >= 7)
+                        {
+                            string postedFile = cells.Count >= 8 ? cells[7] : "";
+                            string srcPath = cells.Count >= 9 ? cells[8] : "";
+                            bool existsInPrintshop = !printshopChecked ||
+                                (!string.IsNullOrWhiteSpace(postedFile) && existingPrintshopFiles!.Contains(postedFile));
+
+                            records.Add(new CanvasHistoryRecord
+                            {
+                                Timestamp = cells[0],
+                                CanvasNumber = cells[1],
+                                Cabin = cells[2],
+                                Size = cells[3],
+                                PhotoName = cells[4],
+                                Seller = cells[5],
+                                SourceType = string.IsNullOrWhiteSpace(cells[6]) ? "Manual" : cells[6],
+                                PostedFileName = postedFile,
+                                SourcePath = srcPath,
+                                ExistsInPrintshop = existsInPrintshop
+                            });
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return records;
+        }
+
+        public static void WriteUnifiedCanvasHistoryFile(AppConfig config, string voyageName, List<CanvasHistoryRecord> records)
+        {
+            string ordersDir = !string.IsNullOrWhiteSpace(config.OrdersFolder) ? config.OrdersFolder : @"Z:\PixelsOrder\Processed";
+            Directory.CreateDirectory(ordersDir);
+
+            string xlsPath = Path.Combine(ordersDir, voyageName + " Canvas History.xls");
+            if (File.Exists(xlsPath))
+            {
+                try { File.SetAttributes(xlsPath, File.GetAttributes(xlsPath) & ~FileAttributes.ReadOnly); } catch { }
+            }
+
+            var html = new StringBuilder();
+            html.AppendLine("<html xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\" xmlns=\"http://www.w3.org/TR/REC-html40\">");
+            html.AppendLine("<head><meta charset='utf-8'>");
+            html.AppendLine("<!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Canvas History</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->");
+            html.AppendLine("<style>");
+            html.AppendLine("table { border-collapse: collapse; font-family: 'Segoe UI', Arial, sans-serif; font-size: 10pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }");
+            html.AppendLine("th { background-color: #1F4E78; color: #FFFFFF; font-weight: bold; border: 1px solid #000000; padding: 6px 12px; text-align: center; vertical-align: middle; white-space: nowrap; }");
+            html.AppendLine("td { border: 1px solid #000000; padding: 5px 10px; vertical-align: middle; text-align: center; white-space: nowrap; mso-number-format: '\\@'; }");
+            html.AppendLine(".path { text-align: left; white-space: nowrap; border: 1px solid #000000; }");
+            html.AppendLine("</style></head><body>");
+            html.AppendLine("<h2 style=\"font-family: 'Segoe UI', Arial, sans-serif; color: #1F4E78;\">Voyage " + HtmlEncode(voyageName) + " - Posted Canvas History &amp; Report</h2>");
+            html.AppendLine("<table border=\"1\" cellpadding=\"5\" cellspacing=\"0\" style=\"border-collapse: collapse; border: 1px solid #000000;\">");
+            html.AppendLine("<tr>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Date &amp; Time</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Canvas No.</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Cabin Number</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Canvas Size</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Photo File</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Seller</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Source</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Posted File Name</th>");
+            html.AppendLine("<th style=\"background-color: #1F4E78; color: #ffffff; border: 1px solid #000000;\">Original Source Path</th>");
+            html.AppendLine("</tr>");
+
+            int rowIndex = 0;
+            foreach (var r in records)
+            {
+                string bgStyle = (rowIndex % 2 == 1) ? " background-color: #F2F5F8;" : " background-color: #FFFFFF;";
+                html.AppendLine("<tr>");
+                html.AppendLine("<td style=\"border: 1px solid #000000;" + bgStyle + "\">" + HtmlEncode(r.Timestamp) + "</td>");
+                html.AppendLine("<td style=\"border: 1px solid #000000;" + bgStyle + "\">" + HtmlEncode(r.CanvasNumber) + "</td>");
+                html.AppendLine("<td style=\"border: 1px solid #000000;" + bgStyle + "\">" + HtmlEncode(r.Cabin) + "</td>");
+                html.AppendLine("<td style=\"border: 1px solid #000000;" + bgStyle + "\">" + HtmlEncode(r.Size) + "</td>");
+                html.AppendLine("<td style=\"border: 1px solid #000000;" + bgStyle + "\">" + HtmlEncode(r.PhotoName) + "</td>");
+                html.AppendLine("<td style=\"border: 1px solid #000000;" + bgStyle + "\">" + HtmlEncode(r.Seller) + "</td>");
+                html.AppendLine("<td style=\"border: 1px solid #000000;" + bgStyle + "\">" + HtmlEncode(r.SourceType) + "</td>");
+                html.AppendLine("<td class=\"path\" style=\"border: 1px solid #000000; text-align: left;" + bgStyle + "\">" + HtmlEncode(r.PostedFileName) + "</td>");
+                html.AppendLine("<td class=\"path\" style=\"border: 1px solid #000000; text-align: left;" + bgStyle + "\">" + HtmlEncode(r.SourcePath) + "</td>");
+                html.AppendLine("</tr>");
+                rowIndex++;
+            }
+
+            html.AppendLine("</table></body></html>");
+            string finalHtml = html.ToString();
+            string tempXlsPath = xlsPath + "." + Environment.MachineName + ".tmp";
+            bool atomicReplaced = false;
+            try
+            {
+                Program.SafeWriteAllText(tempXlsPath, finalHtml);
+                for (int attempt = 1; attempt <= 5; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(xlsPath)) File.Delete(xlsPath);
+                        File.Move(tempXlsPath, xlsPath);
+                        atomicReplaced = true;
+                        break;
+                    }
+                    catch (IOException) when (attempt < 5)
+                    {
+                        Thread.Sleep(120 * attempt);
+                    }
+                }
+            }
+            catch
+            {
+                atomicReplaced = false;
+            }
+            finally
+            {
+                if (!atomicReplaced)
+                {
+                    try { if (File.Exists(tempXlsPath)) File.Delete(tempXlsPath); } catch { }
+                    Program.SafeWriteAllText(xlsPath, finalHtml);
+                }
+            }
         }
 
         public static bool IsPathUnderFolder(string? fullPath, string? folderRoot)
