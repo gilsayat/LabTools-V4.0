@@ -288,7 +288,7 @@ namespace LabTools
             return new Rectangle(logoX, logoY, logoSize, logoSize);
         }
 
-        public void RevealWithFade(int durationMs = 460)
+        public void RevealWithFade(int durationMs = 380)
         {
             if (_isDisposing || IsDisposed || _revealed) return;
             if (InvokeRequired)
@@ -300,7 +300,6 @@ namespace LabTools
             _revealed = true;
             ApplyDpiWindowSizing(centerOnScreen: true);
             BringToFront();
-            Activate();
 
             int safeDuration = Math.Max(120, durationMs);
             var sw = Stopwatch.StartNew();
@@ -346,29 +345,41 @@ namespace LabTools
             int finalW = (int)Math.Round(desiredW * fitScale);
             int finalH = (int)Math.Round(desiredH * fitScale);
 
-            _desiredZoomFactor = Math.Max(0.65, Math.Min(1.0, fitScale));
-            ClientSize = new Size(finalW, finalH);
+            double newZoom = Math.Max(0.65, Math.Min(1.0, fitScale));
+            bool sizeChanged = ClientSize.Width != finalW || ClientSize.Height != finalH;
+            bool zoomChanged = Math.Abs(_desiredZoomFactor - newZoom) > 0.001;
+            _desiredZoomFactor = newZoom;
+
+            if (sizeChanged)
+            {
+                ClientSize = new Size(finalW, finalH);
+            }
 
             if (centerOnScreen)
             {
                 int x = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
                 int y = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
-                Location = new Point(x, y);
-            }
-
-            try
-            {
-                if (_webView != null)
+                if (Location.X != x || Location.Y != y)
                 {
-                    _webView.Bounds = ClientRectangle;
-                    if (_webView.CoreWebView2 != null)
-                    {
-                        _webView.ZoomFactor = _desiredZoomFactor;
-                    }
-                    _webView.Invalidate();
+                    Location = new Point(x, y);
                 }
             }
-            catch { }
+
+            if (sizeChanged || zoomChanged)
+            {
+                try
+                {
+                    if (_webView != null)
+                    {
+                        _webView.Bounds = ClientRectangle;
+                        if (_webView.CoreWebView2 != null)
+                        {
+                            _webView.ZoomFactor = _desiredZoomFactor;
+                        }
+                    }
+                }
+                catch { }
+            }
         }
 
         protected override void WndProc(ref Message m)
