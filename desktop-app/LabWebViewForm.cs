@@ -1097,6 +1097,11 @@ namespace LabTools
             return VirtualOrigin + "/local-photo?path=" + Uri.EscapeDataString(fullPath);
         }
 
+        private static string ToThumbPhotoUrl(string fullPath)
+        {
+            return ToPhotoUrl(fullPath) + "&thumb=1";
+        }
+
         // ========================================================================
         // WEBVIEW2 JSON BRIDGE (WINDOW CHROME + NATIVE RPC DISPATCHER)
         // ========================================================================
